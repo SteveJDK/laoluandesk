@@ -63,33 +63,35 @@
 
 ## 构建指南
 
-### 1. GitHub Actions 四端一键云端编译（推荐）
+### 1. GitHub Actions 四端自动化编译（3 小时冷静期合并打包 + 手动触发）
 
-将仓库推送至你的私有 GitHub 仓库后：
+仓库内置四端自动化打包与 Release 发布流水线（`.github/workflows/build-all.yml`）：
 
-1. 进入仓库 **Actions -> `Build laoluandesk (macOS, Windows, Arch, Android)`**；
-2. 点击 **Run workflow**（或推送 `v*` 标签自动创建 Release）；
-3. 流水线无需配置额外外部签名密钥，将并行构建并产出：
+1. **定时冷静期合并构建**：每 **3 小时**自动检查 `main` 分支是否有新提交，多次连续提交会自动合并为一次四端打包发布，避免频繁触发队列；
+2. **随时手动打包**：进入仓库 **Actions -> `Build laoluandesk (macOS, Windows, Arch, Android)` -> `Run workflow`** 可立即触发全平台打包并更新 [GitHub Releases](https://github.com/SteveJDK/laoluandesk/releases)；
+3. 流水线无需配置额外外部签名密钥，并行产出：
    - **macOS**：`laoluandesk-<version>-macos-aarch64.dmg`、`laoluandesk-<version>-macos-x86_64.dmg`
    - **Windows**：`laoluandesk-<version>-windows-x86_64.exe`、`laoluandesk-<version>-windows-x86_64-bundle.zip`
-   - **Arch Linux**：`laoluandesk-<version>-0-x86_64.pkg.tar.zst`
+   - **Arch Linux**：`laoluandesk-<version>-<pkgrel>-x86_64.pkg.tar.zst`
    - **Android**：`laoluandesk-<version>-android-arm64-v8a.apk`、`laoluandesk-<version>-android-armeabi-v7a.apk`
 
-### 2. 本机构建 Arch Linux 安装包
+### 2. 本机快速构建 Arch Linux 与 Android 安装包
 
 ```bash
-# 使用系统 pkg-config 依赖（opus / libvpx / aom / libyuv / libsodium）
-./scripts/build-arch.sh
-sudo pacman -U res/laoluandesk-*-x86_64.pkg.tar.zst
+# 本机增量打包 Arch Linux 并可使用 sudo pacman -U 安装
+./scripts/build-arch-local.sh
+
+# 本机容器缓存增量打包 Android arm64-v8a APK
+./scripts/build-android-local.sh
 ```
 
-### 3. 本机构建 Android APK
+## 团队协作与 PR 自动评级 / 自动审批
 
-```bash
-export VCPKG_ROOT=/path/to/vcpkg
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/<ndk-version>
-./scripts/build-android.sh arm64-v8a
-```
+仓库已启用 **100 分制五维 PR 自动评级、自动 Approve 与自动 Squash 合并**（详见 [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)）：
+
+- **受信任同事授权**：在 GitHub **Settings -> Collaborators** 邀请同事账号（Write 及以上权限），或将同事 GitHub 用户名加入 [`.github/pr-policy.json`](.github/pr-policy.json) 的 `trusted_authors`（支持 Fork PR）；
+- **自动评级与合并**：受信任成员提交的 PR 达到 **S / A / B 级（≥70 分）** 且未触碰高危路径或去中心化红线时，机器人将自动打上 `grade/*`、`risk/*`、`size/*` 标签，出具评分报告并自动 **Approve + Squash Merge** 合入 `main`；
+- **安全护栏**：外部陌生人 PR 仅自动评级不自动放行；涉及 CI 工作流、密钥红线、中心化域名或超大改动（>1200 行）的 PR 自动拦截转人工确认。
 
 ## 许可证
 
