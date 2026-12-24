@@ -22,9 +22,13 @@ on:
         required: false
         type: boolean
         default: true
+      platform:
+        description: "Target platform filter (all, ios, macos, windows, arch, android)"
+        required: false
+        default: "all"
 
 concurrency:
-  group: build-laoluandesk-all
+  group: build-laoluandesk-${{ github.event.inputs.platform || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -158,7 +162,10 @@ jobs:
   build-macos:
     name: macOS (${{ matrix.job.arch }})
     needs: [check-gate, generate-bridge]
-    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -262,7 +269,10 @@ jobs:
   build-windows:
     name: Windows (x86_64)
     needs: [check-gate, generate-bridge]
-    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -354,7 +364,10 @@ jobs:
   build-arch:
     name: Arch Linux (x86_64 .pkg.tar.zst)
     needs: [check-gate, generate-bridge]
-    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'arch')
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/archlinux/archlinux:base-devel
@@ -422,7 +435,10 @@ jobs:
   build-android:
     name: Android (${{ matrix.job.abi }})
     needs: [check-gate, generate-bridge]
-    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'android')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -556,7 +572,10 @@ jobs:
   build-ios:
     name: iOS (arm64 unsigned IPA)
     needs: [check-gate, generate-bridge]
-    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'ios')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -617,9 +636,8 @@ jobs:
           appendedCacheKey: ios-arm64
 
       - name: Compile vcpkg libraries for iOS (arm64-ios)
-        env:
-          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: |
+          unset IPHONEOS_DEPLOYMENT_TARGET
           "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
           ls -la "$VCPKG_ROOT/installed/arm64-ios/lib"
 
