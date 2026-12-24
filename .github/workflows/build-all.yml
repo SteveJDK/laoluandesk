@@ -185,6 +185,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -198,7 +199,8 @@ jobs:
       - name: Install vcpkg dependencies
         run: |
           $env:VCPKG_DEFAULT_TRIPLET="x64-windows-static"
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static --x-install-root="$env:VCPKG_ROOT/installed"
+          $env:VCPKG_DEFAULT_HOST_TRIPLET="x64-windows-static"
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static --host-triplet x64-windows-static --x-install-root="$env:VCPKG_ROOT/installed"
 
       - name: Build Windows Flutter & self-extracting portable/installer EXE
         shell: bash
