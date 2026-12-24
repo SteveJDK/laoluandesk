@@ -151,7 +151,7 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Install Flutter
-        uses: subosito/flutter-action@v2.12.0
+        uses: subosito/flutter-action@v2
         with:
           channel: "stable"
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -159,17 +159,19 @@ jobs:
 
       - name: Patch Flutter & Windows x64 engine
         run: |
-          flutter precache --windows
+          $env:PATH = "$env:FLUTTER_ROOT\bin;$env:PATH"
+          & "$env:FLUTTER_ROOT\bin\flutter.bat" precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          Move-Item -Force windows-x64-release/* "C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/"
+          Move-Item -Force windows-x64-release/* "$env:FLUTTER_ROOT/bin/cache/artifacts/engine/windows-x64-release/"
 
       - name: Apply Flutter 3.24 patch & pub get
         shell: bash
         run: |
-          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$(dirname "$(dirname "$(which flutter)")")"
-          pushd "$(dirname "$(dirname "$(which flutter)")")"
+          export PATH="$(cygpath -u "$FLUTTER_ROOT")/bin:$PATH"
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$FLUTTER_ROOT/"
+          pushd "$FLUTTER_ROOT"
           git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
           popd
           pushd flutter && flutter pub get --enforce-lockfile && popd
@@ -193,6 +195,7 @@ jobs:
       - name: Build Windows Flutter & self-extracting portable/installer EXE
         shell: bash
         run: |
+          export PATH="$(cygpath -u "$FLUTTER_ROOT")/bin:$PATH"
           python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           mv ./flutter/build/windows/x64/runner/Release ./laoluandesk-win
           runner_res=$(find . -name "Runner.res" | head -n 1 || true)
@@ -237,10 +240,11 @@ jobs:
       - name: Build Arch Linux package (.pkg.tar.zst)
         shell: bash
         run: |
+          REPO_DIR="$(pwd)"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "${{ env.RUST_VERSION }}"
           git clone --branch "${{ env.FLUTTER_VERSION }}" --depth 1 https://github.com/flutter/flutter.git /opt/flutter
           pushd /opt/flutter
-          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          git apply "${REPO_DIR}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
           popd
           mkdir -p /opt/pkgconfig
           cat > /opt/pkgconfig/libyuv.pc <<'EOF'
@@ -256,7 +260,7 @@ jobs:
           Cflags: -I${includedir}
           EOF
           git config --global --add safe.directory /opt/flutter
-          git config --global --add safe.directory "${{ github.workspace }}"
+          git config --global --add safe.directory "${REPO_DIR}"
           export PATH="/opt/flutter/bin:$HOME/.cargo/bin:$PATH"
           export PKG_CONFIG_PATH="/opt/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig"
           export SODIUM_USE_PKG_CONFIG=1
@@ -270,8 +274,8 @@ jobs:
           popd
           python3 -c "import build; build.build_libdrmtap_so()"
           useradd -m builder
-          chown -R builder:builder "${{ github.workspace }}/res" "${{ github.workspace }}/third_party/libdrmtap/build-pkg"
-          su builder -c "cd '${{ github.workspace }}/res' && HBB='${{ github.workspace }}' FLUTTER=1 makepkg -f"
+          chown -R builder:builder "${REPO_DIR}/res" "${REPO_DIR}/third_party/libdrmtap/build-pkg"
+          su builder -c "cd '${REPO_DIR}/res' && HBB='${REPO_DIR}' FLUTTER=1 makepkg -f"
           ls -lh res/laoluandesk-*.pkg.tar.zst
 
       - name: Upload Arch Linux Package
