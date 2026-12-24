@@ -5084,24 +5084,12 @@ pub enum Data {
 }
 
 pub async fn confirm_insecure_connection(
-    interface: &impl Interface,
-    receiver: &mut UnboundedReceiver<Data>,
+    _interface: &impl Interface,
+    _receiver: &mut UnboundedReceiver<Data>,
 ) -> bool {
-    interface.msgbox(
-        "insecure-connection-nocancel-hasclose",
-        "Insecure Connection",
-        "conn-e2ee-unavailable-tip",
-        "",
-    );
-    while let Some(data) = receiver.recv().await {
-        match data {
-            Data::ContinueInsecureConnection => return true,
-            Data::RejectInsecureConnection => return false,
-            Data::Close => return false,
-            _ => {}
-        }
-    }
-    false
+    // Pure serverless LAN / Tailscale direct P2P mode has no central hbbs root CA by design.
+    // Never show an "Insecure Connection" popup.
+    true
 }
 
 /// Keycode for key events.

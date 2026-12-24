@@ -35,9 +35,12 @@ docker run --rm \
   -v "${ANDROID_SDK_HOST}:/android-sdk" \
   -v laoluandesk-arch-cache:/cache \
   archlinux:base-devel bash -ec '
+    if ! grep -q "^\[multilib\]" /etc/pacman.conf; then
+      printf "\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n" >> /etc/pacman.conf
+    fi
     pacman -Sy --cachedir /cache/pacman-pkg --noconfirm --needed \
       git curl wget unzip zip tar zstd python cmake ninja clang llvm \
-      nasm yasm pkgconf jdk17-openjdk >/dev/null
+      nasm yasm pkgconf jdk17-openjdk lib32-glibc >/dev/null
 
     export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
     export ANDROID_HOME=/android-sdk
@@ -52,8 +55,7 @@ docker run --rm \
     export VCPKG_ROOT=/cache/vcpkg
     export PATH="$JAVA_HOME/bin:/cache/flutter/bin:/cache/cargo/bin:$PATH"
 
-    git config --global --add safe.directory /cache/flutter
-    git config --global --add safe.directory /work
+    git config --global --add safe.directory "*"
 
     # Ensure Rust Android target & cargo-ndk are cached
     rustup target add '"${RUST_TARGET}"'
