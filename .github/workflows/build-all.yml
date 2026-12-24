@@ -623,6 +623,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: ios-arm64
+          save-if: true
 
       - name: Restore bridge files
         uses: actions/download-artifact@v8
