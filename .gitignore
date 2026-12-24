@@ -21,7 +21,7 @@ sciter.dll
 src/bridge_generated.rs
 src/bridge_generated.io.rs
 *deb
-laoluandesk
+/laoluandesk
 *.cache
 # arch makepkg artifacts
 res/*.pkg.tar.zst

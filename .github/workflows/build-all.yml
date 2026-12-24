@@ -98,6 +98,10 @@ jobs:
           targets: ${{ matrix.job.target }}
           components: "rustfmt"
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: macos-${{ matrix.job.arch }}
+
       - name: Restore bridge files
         uses: actions/download-artifact@v8
         with:
@@ -181,6 +185,10 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: windows-x64
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
@@ -329,8 +337,15 @@ jobs:
 
       - name: Patch Flutter & pub get
         run: |
-          pushd "$(dirname "$(dirname "$(which flutter)")")"
+          FLUTTER_DIR="$(dirname "$(dirname "$(which flutter)")")"
+          pushd "$FLUTTER_DIR"
           git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        mavenCentral()|g' \
+            packages/flutter_tools/gradle/settings.gradle.kts \
+            packages/flutter_tools/gradle/src/main/kotlin/dependency_version_checker.gradle.kts
+          sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' \
+            packages/flutter_tools/gradle/resolve_dependencies.gradle \
+            packages/flutter_tools/gradle/src/main/groovy/flutter.groovy
           popd
           pushd flutter && flutter pub get --enforce-lockfile && popd
 
@@ -363,6 +378,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.job.target }}
           components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: android-${{ matrix.job.abi }}
 
       - name: Prepare Android release signing keystore
         env:
