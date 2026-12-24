@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../res/logo_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="../res/logo_light.png">
+    <img src="../res/logo_light.png" alt="laoluandesk" width="108">
+  </picture>
+</p>
+
 # laoluandesk
 
 A serverless, peer-to-peer remote desktop application built with Rust and Flutter for pure **LAN** and **Tailscale** private networks.

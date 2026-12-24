@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="res/logo-header.svg" alt="laoluandesk" width="96"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="res/logo_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="res/logo_light.png">
+    <img src="res/logo_light.png" alt="laoluandesk" width="108">
+  </picture><br>
   <b>laoluandesk</b><br>
   无中心节点的纯局域网与 Tailscale 点对点（P2P）远程桌面软件<br>
   <a href="docs/ARCHITECTURE.md">架构文档</a> •

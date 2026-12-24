@@ -3875,14 +3875,21 @@ class _LogoState extends State<_Logo> {
 Widget loadLogo() => const _Logo();
 
 Widget loadIcon(double size) {
-  return Image.asset('assets/icon.png',
-      width: size,
-      height: size,
-      errorBuilder: (ctx, error, stackTrace) => SvgPicture.asset(
-            'assets/icon.svg',
+  return Builder(builder: (context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final themedAsset = isDark ? 'assets/icon_dark.png' : 'assets/icon_light.png';
+    return Image.asset(themedAsset,
+        width: size,
+        height: size,
+        errorBuilder: (ctx, error, stackTrace) => Image.asset('assets/icon.png',
             width: size,
             height: size,
-          ));
+            errorBuilder: (ctx2, error2, stackTrace2) => SvgPicture.asset(
+                  'assets/icon.svg',
+                  width: size,
+                  height: size,
+                )));
+  });
 }
 
 var imcomingOnlyHomeSize = Size(280, 300);
