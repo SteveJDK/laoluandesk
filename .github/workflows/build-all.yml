@@ -222,7 +222,7 @@ jobs:
     needs: [generate-bridge]
     runs-on: ubuntu-24.04
     container:
-      image: archlinux:base-devel
+      image: ghcr.io/archlinux/archlinux:base-devel
       options: --user root
     steps:
       - name: Install Arch Linux build dependencies
