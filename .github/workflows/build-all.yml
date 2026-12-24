@@ -12,7 +12,7 @@ on:
       - "v*"
 
 env:
-  VERSION: "1.5.6"
+  VERSION: "1.5.7"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
   CARGO_NDK_VERSION: "3.1.2"

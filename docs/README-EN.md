@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../res/logo_dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="../res/logo_light.png">
-    <img src="../res/logo_light.png" alt="laoluandesk" width="180">
-  </picture>
+  <img src="../res/logo_light.png" alt="laoluandesk" width="180">
 </p>
 
 # laoluandesk
