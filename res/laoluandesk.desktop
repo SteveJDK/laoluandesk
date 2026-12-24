@@ -3,14 +3,14 @@ Name=laoluandesk
 GenericName=Remote Desktop
 Comment=Remote Desktop
 Exec=laoluandesk %u
-Icon=laoluandesk
+Icon=com.laoluandesk.app
 Terminal=false
 Type=Application
 StartupNotify=true
 Categories=Network;RemoteAccess;GTK;
-Keywords=internet;linux;dart;rust;remote-control;p2p;teamviewer;rust-lang;rdp;remote-desktop;vnc;
+Keywords=internet;linux;dart;rust;remote-control;p2p;rdp;remote-desktop;vnc;
 Actions=new-window;
-StartupWMClass=com.laoluandesk.app
+StartupWMClass=laoluandesk
 
 X-Desktop-File-Install-Version=0.23
 

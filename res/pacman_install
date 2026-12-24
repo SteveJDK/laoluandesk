@@ -1,50 +1,57 @@
-# arg 1:  the new package version
-#pre_install() {
-#}
+refresh_desktop_icon_caches() {
+	touch -c /usr/share/icons/hicolor 2>/dev/null || true
+	update-desktop-database 2>/dev/null || true
+	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+	# Flush KDE Plasma KIconLoader / Sycoca caches for active desktop users so taskbar icons update immediately
+	for user_dir in /run/user/*; do
+		[ -d "$user_dir" ] || continue
+		uid="$(basename "$user_dir")"
+		uname="$(id -nu "$uid" 2>/dev/null || true)"
+		[ -n "$uname" ] || continue
+		uhome="$(getent passwd "$uname" | cut -d: -f6)"
+		rm -f "$uhome/.cache/icon-cache.kcache" 2>/dev/null || true
+		if [ -S "$user_dir/bus" ]; then
+			su - "$uname" -c "DBUS_SESSION_BUS_ADDRESS=unix:path=$user_dir/bus kbuildsycoca6 --noincremental >/dev/null 2>&1 || true" || true
+			su - "$uname" -c "DBUS_SESSION_BUS_ADDRESS=unix:path=$user_dir/bus dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true" || true
+		fi
+	done
+}
 
-# arg 1:  the new package version
 post_install() {
-	# do something here
 	cp /usr/share/laoluandesk/files/laoluandesk.service /etc/systemd/system/laoluandesk.service
 	cp /usr/share/laoluandesk/files/laoluandesk.desktop /usr/share/applications/
 	cp /usr/share/laoluandesk/files/laoluandesk-link.desktop /usr/share/applications/
+	cp /usr/share/laoluandesk/files/com.laoluandesk.app.desktop /usr/share/applications/
 	systemctl daemon-reload
 	systemctl enable laoluandesk
 	systemctl start laoluandesk
-	update-desktop-database
-	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+	refresh_desktop_icon_caches
 }
 
-# arg 1:  the new package version
-# arg 2:  the old package version
 pre_upgrade() {
-    systemctl stop laoluandesk || true
+	systemctl stop laoluandesk || true
 }
 
-# arg 1:  the new package version
-# arg 2:  the old package version
 post_upgrade() {
 	cp /usr/share/laoluandesk/files/laoluandesk.service /etc/systemd/system/laoluandesk.service
 	cp /usr/share/laoluandesk/files/laoluandesk.desktop /usr/share/applications/
 	cp /usr/share/laoluandesk/files/laoluandesk-link.desktop /usr/share/applications/
+	cp /usr/share/laoluandesk/files/com.laoluandesk.app.desktop /usr/share/applications/
 	systemctl daemon-reload
 	systemctl enable laoluandesk
 	systemctl start laoluandesk
-	update-desktop-database
-	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+	refresh_desktop_icon_caches
 }
 
-# arg 1:  the old package version
 pre_remove() {
 	systemctl stop laoluandesk || true
 	systemctl disable laoluandesk || true
-	rm /etc/systemd/system/laoluandesk.service || true
+	rm -f /etc/systemd/system/laoluandesk.service || true
 }
 
-# arg 1:  the old package version
 post_remove() {
-	rm /usr/share/applications/laoluandesk.desktop || true
-	rm /usr/share/applications/laoluandesk-link.desktop || true
-	update-desktop-database
-	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+	rm -f /usr/share/applications/laoluandesk.desktop || true
+	rm -f /usr/share/applications/laoluandesk-link.desktop || true
+	rm -f /usr/share/applications/com.laoluandesk.app.desktop || true
+	refresh_desktop_icon_caches
 }

@@ -1,6 +1,6 @@
 pkgname=laoluandesk
 pkgver=1.5.10
-pkgrel=0
+pkgrel=1
 epoch=
 pkgdesc="Serverless LAN and Tailscale P2P remote desktop"
 arch=('x86_64')
@@ -35,12 +35,15 @@ package() {
   install -Dm 644 $HBB/res/laoluandesk.service -t "${pkgdir}/usr/share/laoluandesk/files"
   install -Dm 644 $HBB/res/laoluandesk.desktop -t "${pkgdir}/usr/share/laoluandesk/files"
   install -Dm 644 $HBB/res/laoluandesk-link.desktop -t "${pkgdir}/usr/share/laoluandesk/files"
-  install -Dm 644 $HBB/res/32x32.png "${pkgdir}/usr/share/icons/hicolor/32x32/apps/laoluandesk.png"
-  install -Dm 644 $HBB/res/64x64.png "${pkgdir}/usr/share/icons/hicolor/64x64/apps/laoluandesk.png"
-  install -Dm 644 $HBB/res/128x128.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/laoluandesk.png"
-  install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/laoluandesk.png"
-  install -Dm 644 $HBB/res/icon.png "${pkgdir}/usr/share/icons/hicolor/512x512/apps/laoluandesk.png"
-  install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/laoluandesk.svg"
-  install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/pixmaps/laoluandesk.png"
+  install -Dm 644 $HBB/res/com.laoluandesk.app.desktop -t "${pkgdir}/usr/share/laoluandesk/files"
+  for icon_name in laoluandesk com.laoluandesk.app; do
+    install -Dm 644 $HBB/res/32x32.png "${pkgdir}/usr/share/icons/hicolor/32x32/apps/${icon_name}.png"
+    install -Dm 644 $HBB/res/64x64.png "${pkgdir}/usr/share/icons/hicolor/64x64/apps/${icon_name}.png"
+    install -Dm 644 $HBB/res/128x128.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/${icon_name}.png"
+    install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/${icon_name}.png"
+    install -Dm 644 $HBB/res/icon.png "${pkgdir}/usr/share/icons/hicolor/512x512/apps/${icon_name}.png"
+    install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${icon_name}.svg"
+    install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/pixmaps/${icon_name}.png"
+  done
   install -Dm 644 $HBB/LICENSE "${pkgdir}/usr/share/licenses/laoluandesk/LICENSE"
 }

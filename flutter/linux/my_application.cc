@@ -97,15 +97,51 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
     G_CALLBACK(on_side_button_event), channel);
 }
 
+static void apply_laoluandesk_window_icon(GtkWindow* window) {
+  gtk_window_set_default_icon_name("com.laoluandesk.app");
+  // Load bundled icon.png directly relative to executable first so stale theme caches never win.
+  char exe_path[PATH_MAX];
+  ssize_t len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+  if (len > 0 && len < (ssize_t)(sizeof(exe_path) - 1)) {
+    exe_path[len] = '\0';
+    char* slash = strrchr(exe_path, '/');
+    if (slash != nullptr) {
+      *slash = '\0';
+      char icon_file[PATH_MAX + 64];
+      snprintf(icon_file, sizeof(icon_file), "%s/data/flutter_assets/assets/icon.png", exe_path);
+      GdkPixbuf* bundled = gdk_pixbuf_new_from_file(icon_file, NULL);
+      if (bundled != nullptr) {
+        gtk_window_set_icon(window, bundled);
+        g_object_unref(bundled);
+        return;
+      }
+    }
+  }
+  GtkIconTheme* theme = gtk_icon_theme_get_default();
+  const char* names[2] = {"com.laoluandesk.app", "laoluandesk"};
+  gint sizes[4] = {256, 128, 64, 32};
+  for (int n = 0; n < 2; n++) {
+    for (int i = 0; i < 4; i++) {
+      GdkPixbuf* icon = gtk_icon_theme_load_icon(theme, names[n], sizes[i], GTK_ICON_LOOKUP_NO_SVG, NULL);
+      if (icon != nullptr) {
+        gtk_window_set_icon(window, icon);
+        g_object_unref(icon);
+        return;
+      }
+    }
+  }
+}
+
 static void on_subwindow_created(FlPluginRegistry* registry) {
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
   wayland_shortcuts_inhibit_register_channel(FL_VIEW(registry));
 #endif
-  // Set up side button forwarding for sub-windows.
+  // Set up side button forwarding and window icon for sub-windows.
   if (registry == NULL || !FL_IS_VIEW(registry)) return;
   FlView* view = FL_VIEW(registry);
   GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
   if (toplevel != NULL && GTK_IS_WINDOW(toplevel)) {
+    apply_laoluandesk_window_icon(GTK_WINDOW(toplevel));
     FlMethodChannel* channel = side_buttons_create_channel(fl_view_get_engine(view));
     if (channel == NULL) return;
     side_buttons_init_for_window(GTK_WINDOW(toplevel), channel);
@@ -149,17 +185,7 @@ static void my_application_activate(GApplication* application) {
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_decorated(window, FALSE);
-  // Set default & window icon for laoluandesk from system icon theme cache
-  gtk_window_set_default_icon_name("laoluandesk");
-  GtkIconTheme* theme = gtk_icon_theme_get_default();
-  gint icons[4] = {256, 128, 64, 32};
-  for (int i = 0; i < 4; i++) {
-    GdkPixbuf* icon = gtk_icon_theme_load_icon(theme, "laoluandesk", icons[i], GTK_ICON_LOOKUP_NO_SVG, NULL);
-    if (icon != nullptr) {
-      gtk_window_set_icon(window, icon);
-      g_object_unref(icon);
-    }
-  }
+  apply_laoluandesk_window_icon(window);
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
   // desktop).

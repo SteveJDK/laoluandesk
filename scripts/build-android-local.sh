@@ -47,6 +47,7 @@ docker run --rm \
     export ANDROID_SDK_ROOT=/android-sdk
     export ANDROID_NDK_HOME="/android-sdk/ndk/'"${NDK_DIR_NAME}"'"
     export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+    export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
     export RUSTUP_HOME=/cache/rustup
     export CARGO_HOME=/cache/cargo
     export CARGO_TARGET_DIR=/cache/target-android
@@ -56,6 +57,14 @@ docker run --rm \
     export PATH="$JAVA_HOME/bin:/cache/flutter/bin:/cache/cargo/bin:$PATH"
 
     git config --global --add safe.directory "*"
+    if ! grep -q "maven-central.storage-download.googleapis.com" /cache/flutter/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy 2>/dev/null; then
+      sed -i '\''s|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }\n        mavenCentral()|g'\'' \
+        /cache/flutter/packages/flutter_tools/gradle/settings.gradle.kts \
+        /cache/flutter/packages/flutter_tools/gradle/src/main/kotlin/dependency_version_checker.gradle.kts 2>/dev/null || true
+      sed -i '\''s|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g'\'' \
+        /cache/flutter/packages/flutter_tools/gradle/resolve_dependencies.gradle \
+        /cache/flutter/packages/flutter_tools/gradle/src/main/groovy/flutter.groovy 2>/dev/null || true
+    fi
 
     # Ensure Rust Android target & cargo-ndk are cached
     rustup target add '"${RUST_TARGET}"'

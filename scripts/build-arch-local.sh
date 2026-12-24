@@ -58,6 +58,7 @@ EOF
     chown -R '"${HOST_UID}:${HOST_GID}"' /work/res /work/third_party/libdrmtap/build-pkg /work/target /work/flutter/build 2>/dev/null || true
   '
 
-cp -f "res/laoluandesk-${VERSION}-0-x86_64.pkg.tar.zst" "../laoluandesk-${VERSION}-0-x86_64.pkg.tar.zst"
-echo "=== Local Arch package ready: ../laoluandesk-${VERSION}-0-x86_64.pkg.tar.zst ==="
-ls -lh "../laoluandesk-${VERSION}-0-x86_64.pkg.tar.zst"
+PKGREL="$(grep -m1 '^pkgrel=' res/PKGBUILD | cut -d= -f2)"
+cp -f "res/laoluandesk-${VERSION}-${PKGREL}-x86_64.pkg.tar.zst" "../laoluandesk-${VERSION}-${PKGREL}-x86_64.pkg.tar.zst"
+echo "=== Local Arch package ready: ../laoluandesk-${VERSION}-${PKGREL}-x86_64.pkg.tar.zst ==="
+ls -lh "../laoluandesk-${VERSION}-${PKGREL}-x86_64.pkg.tar.zst"

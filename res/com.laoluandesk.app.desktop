@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=laoluandesk
+GenericName=Remote Desktop
+Comment=Remote Desktop
+NoDisplay=true
+TryExec=laoluandesk
+Exec=laoluandesk %u
+Icon=com.laoluandesk.app
+Terminal=false
+Type=Application
+StartupNotify=false
+StartupWMClass=com.laoluandesk.app
