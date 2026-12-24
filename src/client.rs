@@ -436,7 +436,7 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
-        let direct_port = crate::rendezvous_mediator::get_direct_port();
+        let direct_port = crate::get_direct_port();
         let peer_trimmed = peer.trim();
         if peer_trimmed.is_empty() {
             bail!("Empty peer address");

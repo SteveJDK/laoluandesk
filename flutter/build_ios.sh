@@ -20,7 +20,7 @@ if [ -n "${VCPKG_ROOT:-}" ] && [ -d "${VCPKG_ROOT}/installed/arm64-ios/lib/pkgco
 fi
 
 pushd "${ROOT_DIR}"
-cargo build --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+cargo rustc --features flutter,hwcodec --release --target aarch64-apple-ios --lib -- --crate-type=staticlib
 
 pushd flutter/ios
 pod install || pod install --repo-update

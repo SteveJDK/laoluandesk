@@ -620,7 +620,7 @@ fn query_tailscale_peer_ips() -> Vec<IpAddr> {
 }
 
 fn collect_unicast_discovery_targets(cached: &[config::DiscoveryPeer]) -> Vec<IpAddr> {
-    let mut local_ips = std::collections::HashSet::new();
+    let mut local_ips: std::collections::HashSet<IpAddr> = std::collections::HashSet::new();
     #[cfg(not(target_os = "ios"))]
     for iface in default_net::get_interfaces() {
         for v4 in iface.ipv4 {

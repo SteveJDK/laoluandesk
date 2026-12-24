@@ -670,7 +670,7 @@ jobs:
           export PKG_CONFIG_LIBDIR_aarch64_apple_darwin="$(brew --prefix libsodium)/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR_aarch64_apple_ios="${VCPKG_ROOT}/installed/arm64-ios/lib/pkgconfig"
 
-          cargo build --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+          cargo rustc --features flutter,hwcodec --release --target aarch64-apple-ios --lib -- --crate-type=staticlib
           ls -lh target/aarch64-apple-ios/release/libliblaoluandesk.a
 
           pushd flutter/ios
@@ -683,6 +683,8 @@ jobs:
 
           APP_BUNDLE="flutter/build/ios/iphoneos/Runner.app"
           test -f "${APP_BUNDLE}/Runner"
+          nm -gU "${APP_BUNDLE}/Runner" | grep -q "_store_dart_post_cobject"
+          nm -gU "${APP_BUNDLE}/Runner" | grep -q "_session_get_rgba"
           python3 - <<'PY'
           import plistlib
           with open("flutter/build/ios/iphoneos/Runner.app/Info.plist", "rb") as f:

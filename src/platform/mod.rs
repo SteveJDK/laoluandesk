@@ -116,6 +116,11 @@ pub fn get_active_username() -> String {
     "android".into()
 }
 
+#[cfg(target_os = "ios")]
+pub fn get_active_username() -> String {
+    "ios".into()
+}
+
 #[cfg(target_os = "android")]
 pub const PA_SAMPLE_RATE: u32 = 48000;
 

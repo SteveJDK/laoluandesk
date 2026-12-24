@@ -1367,15 +1367,7 @@ impl RendezvousMediator {
     }
 }
 
-pub(crate) fn get_direct_port() -> i32 {
-    let mut port = Config::get_option("direct-access-port")
-        .parse::<i32>()
-        .unwrap_or(0);
-    if port <= 0 {
-        port = RENDEZVOUS_PORT + 2;
-    }
-    port
-}
+pub(crate) use crate::common::get_direct_port;
 
 async fn direct_server(server: ServerPtr) {
     let mut listener = None;

@@ -909,6 +909,17 @@ pub fn whoami_hostname() -> String {
     hostname
 }
 
+#[inline(always)]
+#[cfg(target_os = "ios")]
+pub fn whoami_hostname() -> String {
+    let name = DEVICE_NAME.lock().unwrap().clone();
+    if name.is_empty() {
+        "ios".to_owned()
+    } else {
+        name
+    }
+}
+
 #[inline]
 pub fn hostname() -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -976,6 +987,17 @@ pub fn get_sysinfo() -> serde_json::Value {
 #[inline]
 pub fn check_port<T: std::string::ToString>(host: T, port: i32) -> String {
     hbb_common::socket_client::check_port(host, port)
+}
+
+#[inline]
+pub(crate) fn get_direct_port() -> i32 {
+    let mut port = Config::get_option("direct-access-port")
+        .parse::<i32>()
+        .unwrap_or(0);
+    if port <= 0 {
+        port = RENDEZVOUS_PORT + 2;
+    }
+    port
 }
 
 #[inline]
