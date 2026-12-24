@@ -589,15 +589,12 @@ jobs:
 
       - name: Install build runtime & NASM 2.16
         run: |
-          brew install autoconf autoconf-archive automake libtool pkg-config
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
           command -v pod >/dev/null 2>&1 || brew install cocoapods
           wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip -q nasm-2.16.03-macosx.zip
           chmod +x "$PWD/nasm-2.16.03/nasm"
-          if command -v glibtoolize >/dev/null 2>&1 && ! command -v libtoolize >/dev/null 2>&1; then
-            ln -sf "$(command -v glibtoolize)" "$PWD/nasm-2.16.03/libtoolize"
-          fi
           echo "$PWD/nasm-2.16.03" >> "$GITHUB_PATH"
 
       - name: Install Flutter
@@ -638,10 +635,25 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           appendedCacheKey: ios-arm64
 
-      - name: Compile vcpkg libraries for iOS (arm64-ios)
+      - name: Compile vcpkg & libsodium libraries for iOS (arm64-ios)
         run: |
           unset IPHONEOS_DEPLOYMENT_TARGET
           "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          if [ ! -f "$VCPKG_ROOT/installed/arm64-ios/lib/libsodium.a" ]; then
+            curl -fsSL -o libsodium-1.0.20.tar.gz "https://github.com/jedisct1/libsodium/releases/download/1.0.20-RELEASE/libsodium-1.0.20.tar.gz"
+            tar -xzf libsodium-1.0.20.tar.gz
+            pushd libsodium-1.0.20
+            CC="$(xcrun --sdk iphoneos -f clang)" \
+            CFLAGS="-arch arm64 -isysroot ${IOS_SDK_PATH} -miphoneos-version-min=15.0 -O3" \
+            LDFLAGS="-arch arm64 -isysroot ${IOS_SDK_PATH} -miphoneos-version-min=15.0" \
+            ./configure --build=aarch64-apple-darwin --host=arm-apple-darwin23 \
+              --prefix="$VCPKG_ROOT/installed/arm64-ios" --disable-shared --enable-static --disable-ssp
+            make -j"$(sysctl -n hw.ncpu)"
+            make install
+            popd
+            rm -rf libsodium-1.0.20 libsodium-1.0.20.tar.gz
+          fi
           ls -la "$VCPKG_ROOT/installed/arm64-ios/lib"
 
       - name: Compile native Rust static library & Unsigned IPA
