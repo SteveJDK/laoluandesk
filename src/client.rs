@@ -475,6 +475,41 @@ impl Client {
 
         // 3. Discovered LAN / Tailscale peer matched by ID or hostname in LanPeers
         let lookup_discovered_ips = |query: &str| -> Vec<String> {
+            let local_v4_nets: Vec<(u32, u32)> = default_net::get_interfaces()
+                .into_iter()
+                .flat_map(|iface| iface.ipv4)
+                .filter_map(|net| {
+                    let mask = u32::from(net.netmask);
+                    if mask != 0 && !net.addr.is_loopback() {
+                        Some((u32::from(net.addr) & mask, mask))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let ip_rank = |ip_str: &str| -> u8 {
+                match ip_str.parse::<std::net::IpAddr>() {
+                    Ok(std::net::IpAddr::V4(v4)) => {
+                        if matches!(v4.octets(), [100, 64..=127, ..]) {
+                            // Tailscale IPv4: reachable anywhere (LAN direct or DERP/P2P) without stale-subnet timeouts
+                            1
+                        } else {
+                            let addr_u32 = u32::from(v4);
+                            let same_subnet = local_v4_nets
+                                .iter()
+                                .any(|(net, mask)| (addr_u32 & *mask) == *net);
+                            if same_subnet {
+                                // Direct same-subnet LAN IPv4
+                                0
+                            } else {
+                                2
+                            }
+                        }
+                    }
+                    Ok(std::net::IpAddr::V6(_)) => 3,
+                    Err(_) => 4,
+                }
+            };
             let mut ips: Vec<String> = config::LanPeers::load()
                 .peers
                 .into_iter()
@@ -484,8 +519,7 @@ impl Client {
                 })
                 .flat_map(|p| p.ip_mac.into_keys())
                 .collect();
-            // Prefer Tailscale CGNAT / private IPv4 first for deterministic ordering
-            ips.sort();
+            ips.sort_by(|a, b| ip_rank(a).cmp(&ip_rank(b)).then_with(|| a.cmp(b)));
             ips.dedup();
             ips
         };

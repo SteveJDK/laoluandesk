@@ -339,12 +339,16 @@ impl RendezvousMediator {
         });
         #[cfg(not(target_os = "ios"))]
         {
-            std::thread::spawn(move || {
-                allow_err!(super::lan::start_listening());
-            });
+            super::lan::set_server_active(true);
+            super::lan::ensure_listening();
             tokio::spawn(async move {
-                sleep(1.5).await;
+                sleep(1.0).await;
+                super::lan::send_tailscale_announcements();
                 allow_err!(super::lan::discover_async().await);
+                loop {
+                    sleep(6.0).await;
+                    super::lan::send_tailscale_announcements();
+                }
             });
         }
         scrap::codec::test_av1();

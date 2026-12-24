@@ -5,6 +5,7 @@ use hbb_common::{
     anyhow::bail,
     config::Config,
     config::{self, RENDEZVOUS_PORT},
+    lazy_static::lazy_static,
     log,
     protobuf::Message as _,
     rendezvous_proto::*,
@@ -19,27 +20,137 @@ use hbb_common::{
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 mod discovery;
 
 type Message = RendezvousMessage;
 
+lazy_static! {
+    static ref LAN_PEERS_LOCK: Mutex<()> = Mutex::new(());
+    static ref RECENT_PASSIVE_PEERS: Mutex<HashMap<String, (std::time::Instant, config::DiscoveryPeer)>> =
+        Mutex::new(HashMap::new());
+}
+
+static LISTENER_STARTED: AtomicBool = AtomicBool::new(false);
+static SERVER_ACTIVE: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+const PASSIVE_PEER_TTL: std::time::Duration = std::time::Duration::from_secs(20);
+
+pub(crate) fn set_server_active(active: bool) {
+    SERVER_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+#[inline]
+fn is_server_active() -> bool {
+    SERVER_ACTIVE.load(Ordering::SeqCst)
+        && !config::option2bool("stop-service", &Config::get_option("stop-service"))
+}
+
+#[inline]
+fn is_discovery_enabled() -> bool {
+    config::option2bool(
+        "enable-lan-discovery",
+        &Config::get_option("enable-lan-discovery"),
+    )
+}
+
+pub(crate) fn forget_passive_peer(id: &str) {
+    RECENT_PASSIVE_PEERS.lock().unwrap().remove(id);
+}
+
+#[inline]
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => {
+            if let [0, 0, 0, 0, 0, 0xffff, hi, lo] = v6.segments() {
+                IpAddr::V4(Ipv4Addr::new(
+                    (hi >> 8) as u8,
+                    hi as u8,
+                    (lo >> 8) as u8,
+                    lo as u8,
+                ))
+            } else {
+                IpAddr::V6(v6)
+            }
+        }
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+fn bind_only_v6_udp(port: u16) -> ResultType<std::net::UdpSocket> {
+    use hbb_common::socket2::{Domain, Socket, Type};
+    let sock = Socket::new(Domain::ipv6(), Type::dgram(), None)?;
+    sock.set_only_v6(true)?;
+    sock.bind(&SocketAddr::from(([0u16; 8], port)).into())?;
+    Ok(sock.into_udp_socket())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn ensure_listening() {
+    if LISTENER_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        std::thread::spawn(move || {
+            if let Err(err) = start_listening() {
+                LISTENER_STARTED.store(false, Ordering::SeqCst);
+                log::error!("Failed to start LAN/Tailscale discovery listener: {err}");
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn ensure_listening() {}
+
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
     let port = get_broadcast_port();
-    if let Ok(v6_sock) = std::net::UdpSocket::bind(SocketAddr::from(([0u16; 8], port))) {
+    let v4_res = std::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)));
+    if let Ok(v6_sock) = bind_only_v6_udp(port) {
         let _ = v6_sock.set_read_timeout(Some(std::time::Duration::from_millis(1000)));
         std::thread::spawn(move || {
             let _ = listen_loop(v6_sock);
         });
+    } else if v4_res.is_err() {
+        if let Ok(v6_dual) = std::net::UdpSocket::bind(SocketAddr::from(([0u16; 8], port))) {
+            v6_dual.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
+            log::info!(
+                "lan & tailscale discovery dual-stack listener started on port {}",
+                port
+            );
+            return listen_loop(v6_dual);
+        }
     }
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let socket = std::net::UdpSocket::bind(addr)?;
+    let socket = v4_res?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
     log::info!("lan & tailscale discovery listener started on port {}", port);
     listen_loop(socket)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn build_self_peer_discovery(cmd: &str, peer_addr: Option<&SocketAddr>) -> PeerDiscovery {
+    let self_mac = peer_addr
+        .and_then(|addr| get_ipaddr_by_peer(addr))
+        .map(|self_addr| get_mac(&self_addr))
+        .unwrap_or_default();
+    let mut hostname = crate::whoami_hostname();
+    if hostname == "localhost" {
+        hostname = "unknown".to_owned();
+    }
+    PeerDiscovery {
+        cmd: cmd.to_owned(),
+        mac: self_mac,
+        id: Config::get_id(),
+        hostname,
+        username: crate::platform::get_active_username(),
+        platform: whoami::platform().to_string(),
+        ..Default::default()
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -47,43 +158,54 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
     loop {
         let mut buf = [0; 2048];
         if let Ok((len, addr)) = socket.recv_from(&mut buf) {
+            let sender_ip = normalize_ip(addr.ip());
+            if !is_local_ping(sender_ip, default_net::get_interfaces) {
+                continue;
+            }
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
-                match msg_in.union {
-                    Some(rendezvous_message::Union::PeerDiscovery(p)) => {
-                        if p.cmd == "ping"
-                            && config::option2bool(
-                                "enable-lan-discovery",
-                                &Config::get_option("enable-lan-discovery"),
-                            )
-                            && is_local_ping(addr.ip(), default_net::get_interfaces)
-                        {
-                            let id = Config::get_id();
-                            if !p.id.is_empty() && p.id == id {
-                                continue;
-                            }
-                            record_incoming_tailscale_peer(addr.ip(), &p);
-                            let self_mac = get_ipaddr_by_peer(&addr)
-                                .map(|self_addr| get_mac(&self_addr))
-                                .unwrap_or_default();
-                            let mut msg_out = Message::new();
-                            let mut hostname = crate::whoami_hostname();
-                            if hostname == "localhost" {
-                                hostname = "unknown".to_owned();
-                            }
-                            let peer = PeerDiscovery {
-                                cmd: "pong".to_owned(),
-                                mac: self_mac,
-                                id,
-                                hostname,
-                                username: crate::platform::get_active_username(),
-                                platform: whoami::platform().to_string(),
-                                ..Default::default()
-                            };
-                            msg_out.set_peer_discovery(peer);
-                            socket.send_to(&msg_out.write_to_bytes()?, addr).ok();
-                        }
+                if let Some(rendezvous_message::Union::PeerDiscovery(p)) = msg_in.union {
+                    let id = Config::get_id();
+                    if !p.id.is_empty() && p.id == id {
+                        continue;
                     }
-                    _ => {}
+                    match p.cmd.as_str() {
+                        "announce" => {
+                            upsert_discovered_peer(sender_ip, &p);
+                            if is_discovery_enabled() && is_server_active() {
+                                let peer_addr = SocketAddr::new(sender_ip, get_broadcast_port());
+                                let mut msg_out = Message::new();
+                                msg_out.set_peer_discovery(build_self_peer_discovery(
+                                    "pong",
+                                    Some(&peer_addr),
+                                ));
+                                if let Ok(bytes) = msg_out.write_to_bytes() {
+                                    let reply_dst = if addr.is_ipv6() && peer_addr.is_ipv4() {
+                                        SocketAddr::new(addr.ip(), get_broadcast_port())
+                                    } else {
+                                        peer_addr
+                                    };
+                                    let _ = socket.send_to(&bytes, reply_dst);
+                                }
+                            }
+                        }
+                        "pong" => {
+                            upsert_discovered_peer(sender_ip, &p);
+                        }
+                        "ping" => {
+                            if is_discovery_enabled() && is_server_active() {
+                                let peer_addr = SocketAddr::new(sender_ip, addr.port());
+                                let mut msg_out = Message::new();
+                                msg_out.set_peer_discovery(build_self_peer_discovery(
+                                    "pong",
+                                    Some(&peer_addr),
+                                ));
+                                if let Ok(bytes) = msg_out.write_to_bytes() {
+                                    let _ = socket.send_to(&bytes, addr);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -92,7 +214,7 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
 
 #[cfg(not(target_os = "ios"))]
 fn is_tailscale_ip(ip: IpAddr) -> bool {
-    match ip {
+    match normalize_ip(ip) {
         IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
         IpAddr::V6(v6) => {
             let seg = v6.segments();
@@ -102,41 +224,145 @@ fn is_tailscale_ip(ip: IpAddr) -> bool {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn record_incoming_tailscale_peer(sender_ip: IpAddr, p: &PeerDiscovery) {
-    if !is_tailscale_ip(sender_ip) || !discovery::valid_peer(p) {
+fn upsert_discovered_peer(sender_ip: IpAddr, p: &PeerDiscovery) {
+    let sender_ip = normalize_ip(sender_ip);
+    if !discovery::valid_peer(p) {
         return;
     }
     let ip_str = sender_ip.to_string();
-    let mut peers = config::LanPeers::load().peers;
-    let already_known = peers
-        .iter()
-        .any(|existing| existing.id == p.id && existing.ip_mac.contains_key(&ip_str));
-    if already_known {
-        return;
-    }
     let incoming = config::DiscoveryPeer {
         id: p.id.clone(),
-        ip_mac: HashMap::from([(ip_str, p.mac.clone())]),
+        ip_mac: HashMap::from([(ip_str.clone(), p.mac.clone())]),
         username: p.username.clone(),
         hostname: p.hostname.clone(),
         platform: p.platform.clone(),
         online: true,
     };
-    let previous = peers
-        .iter()
-        .position(|existing| existing.is_same_peer(&incoming) || existing.id == incoming.id)
-        .map(|idx| peers.remove(idx));
-    if let Some(merged) = discovery::merge(incoming, previous, peers.len()) {
-        peers.insert(0, merged);
-        config::LanPeers::store(&peers);
+
+    {
+        let mut recent = RECENT_PASSIVE_PEERS.lock().unwrap();
+        let now = std::time::Instant::now();
+        recent.retain(|_, (seen, _)| now.saturating_duration_since(*seen) <= PASSIVE_PEER_TTL);
+        let prev_passive = recent.remove(&p.id).map(|(_, mut peer)| {
+            peer.online = true;
+            peer
+        });
+        if let Some(merged) = discovery::merge(incoming.clone(), prev_passive, 0) {
+            recent.insert(p.id.clone(), (now, merged));
+        }
+    }
+
+    let changed = {
+        let _guard = LAN_PEERS_LOCK.lock().unwrap();
+        let mut peers = config::LanPeers::load().peers;
+        let prev_idx = peers
+            .iter()
+            .position(|existing| existing.is_same_peer(&incoming) || existing.id == incoming.id);
+        let already_up_to_date = prev_idx
+            .and_then(|idx| peers.get(idx))
+            .map(|existing| {
+                existing.online
+                    && existing.ip_mac.contains_key(&ip_str)
+                    && existing.hostname == incoming.hostname
+                    && existing.username == incoming.username
+                    && existing.platform == incoming.platform
+            })
+            .unwrap_or(false);
+        if already_up_to_date {
+            false
+        } else {
+            let previous = prev_idx.map(|idx| {
+                let mut old = peers.remove(idx);
+                old.online = true;
+                old
+            });
+            if let Some(merged) = discovery::merge(incoming, previous, peers.len()) {
+                peers.insert(0, merged);
+                config::LanPeers::store(&peers);
+                true
+            } else {
+                false
+            }
+        }
+    };
+
+    if changed {
         #[cfg(feature = "flutter")]
         crate::flutter_ffi::main_load_lan_peers();
     }
 }
 
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn send_tailscale_announcements() {
+    if !is_discovery_enabled() || !is_server_active() {
+        return;
+    }
+    let mut local_ips = std::collections::HashSet::new();
+    for iface in default_net::get_interfaces() {
+        for v4 in iface.ipv4 {
+            local_ips.insert(IpAddr::V4(v4.addr));
+        }
+        for v6 in iface.ipv6 {
+            local_ips.insert(IpAddr::V6(v6.addr));
+        }
+    }
+    let mut targets = std::collections::HashSet::new();
+    for ip in query_tailscale_peer_ips() {
+        let ip = normalize_ip(ip);
+        if !local_ips.contains(&ip) {
+            targets.insert(ip);
+        }
+    }
+    let cached_peers = {
+        let _guard = LAN_PEERS_LOCK.lock().unwrap();
+        config::LanPeers::load().peers
+    };
+    for peer in &cached_peers {
+        for ip_str in peer.ip_mac.keys() {
+            if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                let ip = normalize_ip(ip);
+                if is_tailscale_ip(ip) && !local_ips.contains(&ip) {
+                    targets.insert(ip);
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let mut msg_out = Message::new();
+    msg_out.set_peer_discovery(build_self_peer_discovery("announce", None));
+    let Ok(out) = msg_out.write_to_bytes() else {
+        return;
+    };
+    let port = get_broadcast_port();
+    let sock_v4 = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).ok();
+    let sock_v6 = bind_only_v6_udp(0)
+        .or_else(|_| UdpSocket::bind(SocketAddr::from(([0u16; 8], 0))))
+        .ok();
+    for ip in targets {
+        let dst = SocketAddr::new(ip, port);
+        match ip {
+            IpAddr::V4(_) => {
+                if let Some(ref s) = sock_v4 {
+                    let _ = s.send_to(&out, dst);
+                }
+            }
+            IpAddr::V6(_) => {
+                if let Some(ref s) = sock_v6 {
+                    let _ = s.send_to(&out, dst);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn send_tailscale_announcements() {}
+
 #[cfg(any(not(target_os = "ios"), test))]
 fn is_local_ping(ip: IpAddr, interfaces: impl FnOnce() -> Vec<default_net::Interface>) -> bool {
-    match ip {
+    match normalize_ip(ip) {
         IpAddr::V4(ip) => {
             if ip.is_private()
                 || ip.is_link_local()
@@ -170,7 +396,10 @@ pub async fn discover() -> ResultType<()> {
 
 pub async fn discover_async() -> ResultType<()> {
     let sockets = create_broadcast_sockets();
-    let peers = config::LanPeers::load().peers;
+    let peers = {
+        let _guard = LAN_PEERS_LOCK.lock().unwrap();
+        config::LanPeers::load().peers
+    };
     send_query(&sockets, &peers)?;
     let deadline = Instant::now() + discovery::SCAN_DURATION;
     let rx = spawn_wait_responses(sockets, deadline);
@@ -236,20 +465,16 @@ fn get_mac_by_ip(ip: &IpAddr) -> ResultType<String> {
 
 // Mainly from https://github.com/shellrow/default-net/blob/cf7ca24e7e6e8e566ed32346c9cfddab3f47e2d6/src/interface/shared.rs#L4
 fn get_ipaddr_by_peer<A: ToSocketAddrs>(peer: A) -> Option<IpAddr> {
-    let socket = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(s) => s,
-        Err(_) => return None,
+    let target = peer.to_socket_addrs().ok()?.next()?;
+    let norm_ip = normalize_ip(target.ip());
+    let bind_addr = if norm_ip.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
     };
-
-    match socket.connect(peer) {
-        Ok(()) => (),
-        Err(_) => return None,
-    };
-
-    match socket.local_addr() {
-        Ok(addr) => return Some(addr.ip()),
-        Err(_) => return None,
-    };
+    let socket = UdpSocket::bind(bind_addr).ok()?;
+    socket.connect(SocketAddr::new(norm_ip, target.port())).ok()?;
+    socket.local_addr().ok().map(|addr| normalize_ip(addr.ip()))
 }
 
 #[derive(Default)]
@@ -285,7 +510,9 @@ fn create_broadcast_sockets() -> BroadcastSockets {
             }
         }
     }
-    if let Ok(v6_sock) = UdpSocket::bind(SocketAddr::from(([0u16; 8], 0))) {
+    if let Ok(v6_sock) =
+        bind_only_v6_udp(0).or_else(|_| UdpSocket::bind(SocketAddr::from(([0u16; 8], 0))))
+    {
         broadcast.sockets.push(v6_sock);
     }
     broadcast
@@ -469,8 +696,9 @@ fn wait_response(
     let local_ip = socket
         .local_addr()
         .ok()
-        .map(|addr| addr.ip())
+        .map(|addr| normalize_ip(addr.ip()))
         .filter(|ip| !ip.is_unspecified());
+    let self_id = Config::get_id();
 
     socket.set_read_timeout(timeout)?;
     while scan.is_open() {
@@ -479,18 +707,22 @@ fn wait_response(
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::PeerDiscovery(p)) => {
-                        if p.cmd == "pong" {
+                        if p.cmd == "pong" || p.cmd == "announce" {
                             if !discovery::valid_peer(&p) {
                                 continue;
                             }
-
+                            if !p.id.is_empty() && p.id == self_id {
+                                continue;
+                            }
+                            let sender_ip = normalize_ip(addr.ip());
+                            let peer_sock = SocketAddr::new(sender_ip, addr.port());
                             let local_mac = local_ip
-                                .or_else(|| get_ipaddr_by_peer(&addr))
+                                .or_else(|| get_ipaddr_by_peer(&peer_sock))
                                 .and_then(|ip| scan.local_macs.get(&ip));
                             if p.mac.is_empty() || local_mac != Some(&p.mac) {
                                 scan.submit(config::DiscoveryPeer {
                                     id: p.id.clone(),
-                                    ip_mac: HashMap::from([(addr.ip().to_string(), p.mac.clone())]),
+                                    ip_mac: HashMap::from([(sender_ip.to_string(), p.mac.clone())]),
                                     username: p.username.clone(),
                                     hostname: p.hostname.clone(),
                                     platform: p.platform.clone(),
@@ -526,6 +758,24 @@ fn spawn_wait_responses(
     rx
 }
 
+fn merge_recent_passive_peers(peers: &mut Vec<config::DiscoveryPeer>) {
+    let passive: Vec<config::DiscoveryPeer> = {
+        let mut recent = RECENT_PASSIVE_PEERS.lock().unwrap();
+        let now = std::time::Instant::now();
+        recent.retain(|_, (seen, _)| now.saturating_duration_since(*seen) <= PASSIVE_PEER_TTL);
+        recent.values().map(|(_, p)| p.clone()).collect()
+    };
+    for p in passive {
+        let previous = peers
+            .iter()
+            .position(|existing| existing.is_same_peer(&p) || existing.id == p.id)
+            .map(|i| peers.remove(i));
+        if let Some(merged) = discovery::merge(p, previous, peers.len()) {
+            peers.insert(0, merged);
+        }
+    }
+}
+
 async fn handle_received_peers(
     mut rx: Receiver<config::DiscoveryPeer>,
     deadline: Instant,
@@ -551,7 +801,11 @@ async fn handle_received_peers(
                     };
                     peers.insert(0, peer);
                     if incremental && last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true) {
-                        config::LanPeers::store(&peers);
+                        merge_recent_passive_peers(&mut peers);
+                        {
+                            let _guard = LAN_PEERS_LOCK.lock().unwrap();
+                            config::LanPeers::store(&peers);
+                        }
                         #[cfg(feature = "flutter")]
                         crate::flutter_ffi::main_load_lan_peers();
                         last_write_time = Some(Instant::now());
@@ -564,7 +818,11 @@ async fn handle_received_peers(
         }
     }
 
-    config::LanPeers::store(&peers);
+    merge_recent_passive_peers(&mut peers);
+    {
+        let _guard = LAN_PEERS_LOCK.lock().unwrap();
+        config::LanPeers::store(&peers);
+    }
     #[cfg(feature = "flutter")]
     crate::flutter_ffi::main_load_lan_peers();
     Ok(())
@@ -574,6 +832,7 @@ async fn handle_received_peers(
 mod tests {
     use super::is_local_ping;
     use default_net::{ip::Ipv4Net, Interface};
+    use std::net::{IpAddr, Ipv6Addr};
 
     #[test]
     fn answers_only_local_pings() {
@@ -594,5 +853,12 @@ mod tests {
         ] {
             assert!(is_local_ping(ip.into(), interfaces), "{ip:?}");
         }
+        // Dual-stack IPv6 sockets deliver IPv4 packets as ::ffff:a.b.c.d
+        let mapped_ts = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x6468, 0x673e));
+        let mapped_lan = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xac1a, 0xe7bf));
+        let mapped_pub = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc633, 0x6414));
+        assert!(is_local_ping(mapped_ts, interfaces));
+        assert!(is_local_ping(mapped_lan, interfaces));
+        assert!(!is_local_ping(mapped_pub, interfaces));
     }
 }

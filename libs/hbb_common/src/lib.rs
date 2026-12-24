@@ -48,6 +48,7 @@ pub use dlopen;
 pub use machine_uid;
 pub use serde_derive;
 pub use serde_json;
+pub use socket2;
 pub use sha2;
 pub use sysinfo;
 pub use thiserror;

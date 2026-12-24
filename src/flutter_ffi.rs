@@ -1868,6 +1868,11 @@ pub fn cm_get_clients_length() -> usize {
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
     crate::keyboard::shortcuts::reload_from_config();
+    #[cfg(target_os = "android")]
+    {
+        crate::lan::ensure_listening();
+        crate::ui_interface::discover();
+    }
 }
 
 pub fn main_device_id(id: String) {
@@ -2220,6 +2225,9 @@ pub fn main_start_service() {
         config::Config::set_option("stop-service".into(), "".into());
         crate::rendezvous_mediator::reset_needs_deploy_notification();
         crate::rendezvous_mediator::RendezvousMediator::restart();
+        std::thread::spawn(|| {
+            crate::lan::send_tailscale_announcements();
+        });
     }
 }
 

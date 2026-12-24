@@ -46,6 +46,7 @@ docker run --rm \
     export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
     export RUSTUP_HOME=/cache/rustup
     export CARGO_HOME=/cache/cargo
+    export CARGO_TARGET_DIR=/cache/target-android
     export PUB_CACHE=/cache/pub-cache
     export GRADLE_USER_HOME=/cache/gradle
     export VCPKG_ROOT=/cache/vcpkg
@@ -85,7 +86,7 @@ docker run --rm \
     mkdir -p "./flutter/android/app/src/main/jniLibs/'"${ABI}"'"
     cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/'"${SYSROOT_TRIPLE}"'/libc++_shared.so" \
       "./flutter/android/app/src/main/jniLibs/'"${ABI}"'/"
-    cp "./target/'"${RUST_TARGET}"'/release/libliblaoluandesk.so" \
+    cp "${CARGO_TARGET_DIR}/'"${RUST_TARGET}"'/release/libliblaoluandesk.so" \
       "./flutter/android/app/src/main/jniLibs/'"${ABI}"'/liblaoluandesk.so"
 
     pushd flutter >/dev/null

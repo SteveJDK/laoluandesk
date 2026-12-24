@@ -125,7 +125,16 @@ pub(super) fn merge(
         _ => HashMap::new(),
     };
     for (ip, mac) in peer.ip_mac {
-        if mac.is_empty() || addresses.get(&ip) == Some(&mac) {
+        if addresses.get(&ip) == Some(&mac) {
+            continue;
+        }
+        if mac.is_empty() {
+            // Layer-3 TUN interfaces (Tailscale tailscale0 / tun0 / utun / Wintun) have no MAC address.
+            if !addresses.contains_key(&ip) && addresses.len() >= MAX_ADDRESSES {
+                throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
+                continue;
+            }
+            addresses.entry(ip).or_insert(mac);
             continue;
         }
         let Ok(parsed) = mac.parse::<wol::MacAddr>() else {
@@ -166,5 +175,30 @@ mod tests {
         let saved = merge(peer.clone(), Some(old), MAX_PEERS).unwrap();
         assert!(saved.online);
         assert_eq!(saved.ip_mac, peer.ip_mac);
+    }
+
+    #[test]
+    fn tailscale_empty_mac_ip_is_preserved() {
+        let ts_peer = DiscoveryPeer {
+            id: "987654".into(),
+            online: true,
+            ip_mac: HashMap::from([("100.96.167.41".into(), String::new())]),
+            ..Default::default()
+        };
+        let saved = merge(ts_peer, None, 0).unwrap();
+        assert_eq!(saved.ip_mac.get("100.96.167.41"), Some(&String::new()));
+
+        let lan_reply = DiscoveryPeer {
+            id: "987654".into(),
+            online: true,
+            ip_mac: HashMap::from([("172.26.229.204".into(), "02:00:00:00:00:11".into())]),
+            ..Default::default()
+        };
+        let combined = merge(lan_reply, Some(saved), 0).unwrap();
+        assert_eq!(combined.ip_mac.get("100.96.167.41"), Some(&String::new()));
+        assert_eq!(
+            combined.ip_mac.get("172.26.229.204"),
+            Some(&"02:00:00:00:00:11".to_string())
+        );
     }
 }

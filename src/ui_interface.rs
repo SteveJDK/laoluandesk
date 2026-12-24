@@ -885,6 +885,7 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
 
 #[inline]
 pub fn remove_discovered(id: String) {
+    crate::lan::forget_passive_peer(&id);
     let mut peers = config::LanPeers::load().peers;
     peers.retain(|x| x.id != id);
     config::LanPeers::store(&peers);
