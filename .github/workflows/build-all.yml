@@ -56,9 +56,9 @@ jobs:
         id: gate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_FORCE: ${{ inputs.force }}
-          INPUT_RELEASE_TAG: ${{ inputs.release-tag }}
-          INPUT_PUBLISH_RELEASE: ${{ inputs.publish-release }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release-tag }}
+          INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish-release }}
         run: |
           python3 - <<'PY'
           import datetime, json, os, urllib.request
@@ -159,6 +159,7 @@ jobs:
     name: macOS (${{ matrix.job.arch }})
     needs: [check-gate, generate-bridge]
     if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
       matrix:
