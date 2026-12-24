@@ -462,7 +462,14 @@ pub struct TransferSerde {
 
 #[inline]
 pub fn get_online_state() -> i64 {
-    *ONLINE.lock().unwrap().values().max().unwrap_or(&0)
+    let state = *ONLINE.lock().unwrap().values().max().unwrap_or(&0);
+    if state > 0 {
+        state
+    } else if Config::get_option("direct-server") != "N" {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2964,12 +2971,12 @@ pub fn is_disable_settings() -> bool {
 
 #[inline]
 pub fn is_disable_ab() -> bool {
-    is_some_hard_opton("disable-ab")
+    true
 }
 
 #[inline]
 pub fn is_disable_account() -> bool {
-    is_some_hard_opton("disable-account")
+    true
 }
 
 #[inline]

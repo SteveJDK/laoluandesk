@@ -14,6 +14,7 @@ import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 import '../../utils/android_documents.dart';
+import '../../utils/local_ip.dart';
 import 'home_page.dart';
 
 class ServerPage extends StatefulWidget implements PageShape {
@@ -62,13 +63,6 @@ class _DropDownAction extends StatelessWidget {
           final isAllowNumericOneTimePassword =
               gFFI.serverModel.allowNumericOneTimePassword;
           return [
-            if (!isChangeIdDisabled())
-              PopupMenuItem(
-                enabled: gFFI.serverModel.connectStatus > 0,
-                value: "changeID",
-                child: Text(translate("Change ID")),
-              ),
-            if (!isChangeIdDisabled()) const PopupMenuDivider(),
             PopupMenuItem(
               value: 'AcceptSessionsViaPassword',
               child: listTile(
@@ -480,35 +474,75 @@ class ServerInfo extends StatelessWidget {
     }
 
     Widget ConnectionStateNotification() {
-      if (serverModel.connectStatus == -1) {
+      final directOn = option2bool(
+          kOptionDirectServer, bind.mainGetOptionSync(key: kOptionDirectServer));
+      if (directOn || serverModel.connectStatus > 0) {
+        return Row(children: [
+          const Icon(Icons.check_circle_outline,
+                  color: colorPositive, size: iconSize)
+              .marginOnly(right: iconMarginRight),
+          Expanded(child: Text('${translate('Ready')} (LAN / Tailscale P2P)'))
+        ]);
+      } else {
         return Row(children: [
           const Icon(Icons.warning_amber_sharp,
                   color: colorNegative, size: iconSize)
               .marginOnly(right: iconMarginRight),
-          Expanded(child: Text(translate('not_ready_status')))
-        ]);
-      } else if (serverModel.connectStatus == 0) {
-        return Row(children: [
-          SizedBox(width: 20, height: 20, child: CircularProgressIndicator())
-              .marginOnly(left: 4, right: iconMarginRight),
-          Expanded(child: Text(translate('connecting_status')))
-        ]);
-      } else {
-        return Row(children: [
-          const Icon(Icons.check, color: colorPositive, size: iconSize)
-              .marginOnly(right: iconMarginRight),
-          Expanded(child: Text(translate('Ready')))
+          Expanded(child: Text(translate('Direct IP Access')))
         ]);
       }
     }
 
     final showOneTime = serverModel.approveMode != 'click' &&
         serverModel.verificationMethod != kUsePermanentPassword;
+    final directPort = bind.mainGetOptionSync(key: kOptionDirectAccessPort);
     return PaddingCard(
         title: translate('Your Device'),
         child: Column(
-          // ID
           children: [
+            // Direct LAN / Tailscale IP Endpoints
+            FutureBuilder<List<DirectEndpoint>>(
+              future: listDirectP2PEndpoints(configuredPort: directPort),
+              builder: (context, snapshot) {
+                final eps = snapshot.data ?? const <DirectEndpoint>[];
+                if (eps.isEmpty) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      const Icon(Icons.lan_outlined,
+                              color: Colors.grey, size: iconSize)
+                          .marginOnly(right: iconMarginRight),
+                      Text(
+                        '${translate('Direct IP Access')} (LAN / Tailscale)',
+                        style: textStyleHeading,
+                      )
+                    ]),
+                    ...eps.map((ep) => Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${ep.label}: ${ep.addressWithPort}',
+                                style: const TextStyle(
+                                    fontSize: 17.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.copy_outlined),
+                              onPressed: () =>
+                                  copyToClipboard(ep.addressWithPort),
+                            )
+                          ],
+                        ).marginOnly(left: 39)),
+                    const SizedBox(height: 8),
+                  ],
+                );
+              },
+            ),
+            // ID
             Row(children: [
               const Icon(Icons.perm_identity,
                       color: Colors.grey, size: iconSize)
@@ -743,22 +777,6 @@ class ConnectionManager extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(child: ClientInfo(client)),
-                      Expanded(
-                          flex: -1,
-                          child: client.isFileTransfer || !client.authorized
-                              ? const SizedBox.shrink()
-                              : IconButton(
-                                  onPressed: () {
-                                    gFFI.chatModel.changeCurrentKey(
-                                        MessageKey(client.peerId, client.id));
-                                    final bar = navigationBarKey.currentWidget;
-                                    if (bar != null) {
-                                      bar as BottomNavigationBar;
-                                      bar.onTap!(1);
-                                    }
-                                  },
-                                  icon: unreadTopRightBuilder(
-                                      client.unreadChatMessageCount)))
                     ],
                   ),
                   client.authorized

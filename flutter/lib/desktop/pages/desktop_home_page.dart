@@ -16,6 +16,7 @@ import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/local_ip.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -92,6 +93,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (!isOutgoingOnly) buildDirectIPBoard(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -275,6 +277,63 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         ),
       ),
       onHover: (value) => hover.value = value,
+    );
+  }
+
+  Widget buildDirectIPBoard(BuildContext context) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    final directPort = bind.mainGetOptionSync(key: kOptionDirectAccessPort);
+    return FutureBuilder<List<DirectEndpoint>>(
+      future: listDirectP2PEndpoints(configuredPort: directPort),
+      builder: (context, snapshot) {
+        final eps = snapshot.data ?? const <DirectEndpoint>[];
+        if (eps.isEmpty) return const SizedBox.shrink();
+        return Container(
+          margin: const EdgeInsets.only(left: 20.0, right: 12, top: 4, bottom: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 2,
+                height: 24.0 + eps.length * 22.0,
+                decoration: const BoxDecoration(color: MyTheme.accent),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 7),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AutoSizeText(
+                        translate("Direct IP Access"),
+                        style: TextStyle(
+                            fontSize: 13, color: textColor?.withOpacity(0.5)),
+                        maxLines: 1,
+                      ),
+                      const SizedBox(height: 4),
+                      ...eps.map((ep) => InkWell(
+                            onTap: () {
+                              Clipboard.setData(
+                                  ClipboardData(text: ep.addressWithPort));
+                              showToast(translate("Copied"));
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: AutoSizeText(
+                                '${ep.label}: ${ep.addressWithPort}',
+                                style: const TextStyle(fontSize: 12.5),
+                                maxLines: 1,
+                              ),
+                            ),
+                          )),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -547,24 +606,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             await mainSetBoolOption(kOptionAllowDrmCapture, true);
             setState(() {});
           },
-              marginTop: LinuxCards.isEmpty ? 20.0 : 5.0,
-              help: 'Help',
-              link: currentIsWayland
-                  ? 'https://rustdesk.com/docs/en/client/linux/#x11-required'
-                  : 'https://rustdesk.com/docs/en/client/linux/#login-screen'));
+              marginTop: LinuxCards.isEmpty ? 20.0 : 5.0));
         }
       } else if (bind.mainCurrentIsWayland()) {
         LinuxCards.add(buildInstallCard(
             "Warning", "wayland_experiment_tip", "", () async {},
-            marginTop: LinuxCards.isEmpty ? 20.0 : 5.0,
-            help: 'Help',
-            link: 'https://rustdesk.com/docs/en/client/linux/#x11-required'));
+            marginTop: LinuxCards.isEmpty ? 20.0 : 5.0));
       } else if (bind.mainIsLoginWayland()) {
         LinuxCards.add(buildInstallCard("Warning",
             "Login screen using Wayland is not supported", "", () async {},
-            marginTop: LinuxCards.isEmpty ? 20.0 : 5.0,
-            help: 'Help',
-            link: 'https://rustdesk.com/docs/en/client/linux/#login-screen'));
+            marginTop: LinuxCards.isEmpty ? 20.0 : 5.0));
       }
       if (LinuxCards.isNotEmpty) {
         return Column(
