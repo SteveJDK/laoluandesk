@@ -589,6 +589,7 @@ jobs:
 
       - name: Install build runtime & NASM 2.16
         run: |
+          brew install libsodium
           command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
           command -v pod >/dev/null 2>&1 || brew install cocoapods
           wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
@@ -662,7 +663,12 @@ jobs:
         run: |
           IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
           export BINDGEN_EXTRA_CLANG_ARGS="-isysroot ${IOS_SDK_PATH} -target arm64-apple-ios15.0"
-          export SODIUM_LIB_DIR="${VCPKG_ROOT}/installed/arm64-ios/lib"
+          export SODIUM_USE_PKG_CONFIG=1
+          export LIBSODIUM_STATIC=1
+          export PKG_CONFIG_ALL_STATIC=1
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export PKG_CONFIG_LIBDIR_aarch64_apple_darwin="$(brew --prefix libsodium)/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR_aarch64_apple_ios="${VCPKG_ROOT}/installed/arm64-ios/lib/pkgconfig"
 
           cargo build --features flutter,hwcodec --release --target aarch64-apple-ios --lib
           ls -lh target/aarch64-apple-ios/release/libliblaoluandesk.a

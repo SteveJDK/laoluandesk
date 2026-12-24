@@ -8,8 +8,15 @@ VERSION="${VERSION:-1.5.11}"
 export IPHONEOS_DEPLOYMENT_TARGET="15.0"
 IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 export BINDGEN_EXTRA_CLANG_ARGS="-isysroot ${IOS_SDK_PATH} -target arm64-apple-ios15.0"
-if [ -n "${VCPKG_ROOT:-}" ] && [ -d "${VCPKG_ROOT}/installed/arm64-ios/lib" ]; then
-  export SODIUM_LIB_DIR="${VCPKG_ROOT}/installed/arm64-ios/lib"
+if [ -n "${VCPKG_ROOT:-}" ] && [ -d "${VCPKG_ROOT}/installed/arm64-ios/lib/pkgconfig" ]; then
+  export SODIUM_USE_PKG_CONFIG=1
+  export LIBSODIUM_STATIC=1
+  export PKG_CONFIG_ALL_STATIC=1
+  export PKG_CONFIG_ALLOW_CROSS=1
+  if command -v brew >/dev/null 2>&1 && brew --prefix libsodium >/dev/null 2>&1; then
+    export PKG_CONFIG_LIBDIR_aarch64_apple_darwin="$(brew --prefix libsodium)/lib/pkgconfig"
+  fi
+  export PKG_CONFIG_LIBDIR_aarch64_apple_ios="${VCPKG_ROOT}/installed/arm64-ios/lib/pkgconfig"
 fi
 
 pushd "${ROOT_DIR}"
