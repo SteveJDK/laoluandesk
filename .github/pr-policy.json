@@ -1,0 +1,34 @@
+{
+  "trusted_authors": [
+    "SteveJDK"
+  ],
+  "trust_collaborators": true,
+  "min_auto_approve_score": 70,
+  "min_auto_approve_grades": [
+    "S",
+    "A",
+    "B"
+  ],
+  "auto_merge": {
+    "enabled": true,
+    "method": "squash",
+    "allow_risk_levels": [
+      "low",
+      "medium"
+    ],
+    "max_changed_lines": 1200,
+    "max_changed_files": 35
+  },
+  "sensitive_paths": [
+    ".github/workflows/",
+    ".github/actions/",
+    ".github/scripts/",
+    ".github/pr-policy.json"
+  ],
+  "exempt_lockfiles_from_line_limit": [
+    "Cargo.lock",
+    "flutter/pubspec.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml"
+  ]
+}
