@@ -1,15 +1,31 @@
 name: Build laoluandesk (macOS, Windows, Arch, Android)
 
 on:
+  # Batched cooldown schedule: check every 3 hours (at most 1 automatic build per 3h window,
+  # and only when new commits exist on main since the last successful build).
+  schedule:
+    - cron: "0 */3 * * *"
+  # Manual trigger for immediate on-demand packaging whenever needed.
   workflow_dispatch:
     inputs:
       release-tag:
-        description: "Optional GitHub Release tag to publish artifacts to (e.g. v1.5.5)"
+        description: "Optional GitHub Release tag (defaults to v<VERSION> when publish-release is true)"
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
+      force:
+        description: "Force immediate build (bypass 3-hour cooldown)"
+        required: false
+        type: boolean
+        default: true
+      publish-release:
+        description: "Publish / update GitHub Release with built packages"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-laoluandesk-all
+  cancel-in-progress: false
 
 env:
   VERSION: "1.5.10"
@@ -25,18 +41,124 @@ env:
   NDK_VERSION: "r28c"
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
+  check-gate:
+    name: Cooldown & Change Gate (3h)
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+      release_tag: ${{ steps.gate.outputs.release_tag }}
+    steps:
+      - name: Evaluate 3-hour cooldown & new-commit check
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_RELEASE_TAG: ${{ inputs.release-tag }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish-release }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, urllib.request
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = int(os.environ["GITHUB_RUN_ID"])
+          sha = os.environ["GITHUB_SHA"]
+          version = os.environ["VERSION"]
+          token = os.environ["GITHUB_TOKEN"]
+          force = os.environ.get("INPUT_FORCE", "false").lower() == "true"
+          input_tag = os.environ.get("INPUT_RELEASE_TAG", "").strip()
+          publish = os.environ.get("INPUT_PUBLISH_RELEASE", "true").lower() != "false"
+
+          if input_tag:
+              release_tag = input_tag
+          elif event == "schedule" or publish:
+              release_tag = f"v{version}"
+          else:
+              release_tag = ""
+
+          def api(path: str):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}{path}",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "laoluandesk-cooldown-gate",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read())
+
+          should_build = "true"
+          reason = ""
+
+          if event == "workflow_dispatch" and force:
+              should_build = "true"
+              reason = f"Manual forced dispatch for {sha[:8]} (3h cooldown bypassed)."
+          else:
+              runs = api("/actions/workflows/build-all.yml/runs?per_page=20").get("workflow_runs", [])
+              now = datetime.datetime.now(datetime.timezone.utc)
+              cooldown_sec = 10200 if event == "schedule" else 10800  # 2h50m tolerance for 3h cron jitter
+
+              last_build_run = None
+              for r in runs:
+                  if r["id"] == run_id:
+                      continue
+                  jobs = api(f"/actions/runs/{r['id']}/jobs").get("jobs", [])
+                  real_jobs = [j for j in jobs if not j["name"].startswith("Cooldown")]
+                  if any(j["status"] in ("in_progress", "queued") for j in real_jobs):
+                      should_build = "false"
+                      reason = f"Another build run ({r['id']}) is already in progress; skipping."
+                      break
+                  if any(j.get("conclusion") == "success" for j in real_jobs):
+                      last_build_run = r
+                      break
+
+              if should_build == "true" and last_build_run is not None:
+                  ts_str = last_build_run.get("run_started_at") or last_build_run["created_at"]
+                  started_at = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                  elapsed = (now - started_at).total_seconds()
+                  if last_build_run.get("head_sha") == sha:
+                      should_build = "false"
+                      reason = f"No new commits since last build ({sha[:8]}, run {last_build_run['id']}); skipping."
+                  elif elapsed < cooldown_sec:
+                      should_build = "false"
+                      reason = (
+                          f"Within 3-hour cooldown ({elapsed/60:.1f} min elapsed since run {last_build_run['id']}); "
+                          f"batching commits until next window."
+                      )
+                  else:
+                      reason = (
+                          f"New commits detected ({sha[:8]}) and 3h cooldown satisfied "
+                          f"({elapsed/3600:.2f}h since run {last_build_run['id']}); building."
+                      )
+              elif should_build == "true" and not reason:
+                  reason = f"No prior platform build found; building {sha[:8]}."
+
+          print(reason)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"should_build={should_build}\n")
+              out.write(f"release_tag={release_tag}\n")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a") as sf:
+                  sf.write(f"### Build Gate: `should_build={should_build}`\n- {reason}\n- Target Release: `{release_tag or 'none'}`\n")
+          PY
+
   generate-bridge:
+    needs: [check-gate]
+    if: needs.check-gate.outputs.should_build == 'true'
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: true
 
   build-macos:
     name: macOS (${{ matrix.job.arch }})
-    needs: [generate-bridge]
-    runs-on: ${{ matrix.job.os }}
+    needs: [check-gate, generate-bridge]
+    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +260,8 @@ jobs:
 
   build-windows:
     name: Windows (x86_64)
-    needs: [generate-bridge]
+    needs: [check-gate, generate-bridge]
+    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -229,7 +352,8 @@ jobs:
 
   build-arch:
     name: Arch Linux (x86_64 .pkg.tar.zst)
-    needs: [generate-bridge]
+    needs: [check-gate, generate-bridge]
+    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/archlinux/archlinux:base-devel
@@ -296,7 +420,8 @@ jobs:
 
   build-android:
     name: Android (${{ matrix.job.abi }})
-    needs: [generate-bridge]
+    needs: [check-gate, generate-bridge]
+    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -431,12 +556,13 @@ jobs:
     name: Publish GitHub Release
     if: >-
       always() &&
-      (startsWith(github.ref, 'refs/tags/v') || inputs.release-tag != '') &&
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.check-gate.outputs.release_tag != '' &&
       (needs.build-macos.result == 'success' ||
        needs.build-windows.result == 'success' ||
        needs.build-arch.result == 'success' ||
        needs.build-android.result == 'success')
-    needs: [build-macos, build-windows, build-arch, build-android]
+    needs: [check-gate, build-macos, build-windows, build-arch, build-android]
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
@@ -449,6 +575,6 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release-tag != '' && inputs.release-tag || github.ref_name }}
+          tag_name: ${{ needs.check-gate.outputs.release_tag }}
           generate_release_notes: true
           files: ./release-artifacts/laoluandesk-*
