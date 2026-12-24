@@ -1,0 +1,25 @@
+name: PR Intake
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - edited
+
+permissions: {}
+
+jobs:
+  intake:
+    name: Queue PR Auto-Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Record PR event metadata
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "Queued PR #${PR_NUM} (${HEAD_SHA}) for trusted main-branch auto-review."

@@ -14,11 +14,12 @@ import path from "node:path";
 
 const TOKEN = process.env.GITHUB_TOKEN;
 const REPO_FULL = process.env.GITHUB_REPOSITORY || "";
-const PR_NUMBER = Number(process.env.PR_NUMBER || "0");
+const EXPLICIT_PR_NUMBER = Number(process.env.PR_NUMBER || "0");
+const HEAD_SHA = (process.env.HEAD_SHA || "").trim();
 const POLICY_PATH = process.env.PR_POLICY_PATH || path.join(process.cwd(), ".github", "pr-policy.json");
 
-if (!TOKEN || !REPO_FULL.includes("/") || !PR_NUMBER) {
-  console.error("Missing required env: GITHUB_TOKEN, GITHUB_REPOSITORY, or PR_NUMBER");
+if (!TOKEN || !REPO_FULL.includes("/") || (!EXPLICIT_PR_NUMBER && !HEAD_SHA)) {
+  console.error("Missing required env: GITHUB_TOKEN, GITHUB_REPOSITORY, and (PR_NUMBER or HEAD_SHA)");
   process.exit(1);
 }
 
@@ -360,7 +361,7 @@ function evaluatePullRequest(pr, files, commits) {
   };
 }
 
-async function syncLabels(desiredLabels) {
+async function syncLabels(prNumber, desiredLabels) {
   const managedPrefixes = ["grade/", "risk/", "size/"];
   const managedExact = new Set([
     "auto-approved",
@@ -369,14 +370,14 @@ async function syncLabels(desiredLabels) {
     "external-contributor",
   ]);
 
-  const { data: currentLabels } = await ghRequest(`/issues/${PR_NUMBER}/labels`);
+  const { data: currentLabels } = await ghRequest(`/issues/${prNumber}/labels`);
   const existingNames = (currentLabels || []).map((l) => l.name);
   const keep = existingNames.filter(
     (name) => !managedPrefixes.some((p) => name.startsWith(p)) && !managedExact.has(name)
   );
   const nextLabels = [...new Set([...keep, ...desiredLabels])];
 
-  await ghRequest(`/issues/${PR_NUMBER}/labels`, {
+  await ghRequest(`/issues/${prNumber}/labels`, {
     method: "PUT",
     body: { labels: nextLabels },
   });
@@ -403,9 +404,9 @@ async function enableGraphqlAutoMerge(nodeId) {
   return !json.errors;
 }
 
-async function tryAutoSquashMerge(auditedHeadSha, prTitle, prNodeId) {
+async function tryAutoSquashMerge(prNumber, auditedHeadSha, prTitle, prNodeId) {
   for (let attempt = 1; attempt <= 6; attempt++) {
-    const { data: freshPr } = await ghRequest(`/pulls/${PR_NUMBER}`);
+    const { data: freshPr } = await ghRequest(`/pulls/${prNumber}`);
     if (freshPr.state !== "open") {
       return { merged: freshPr.merged === true, note: "PR is no longer open." };
     }
@@ -425,12 +426,12 @@ async function tryAutoSquashMerge(auditedHeadSha, prTitle, prNodeId) {
     await new Promise((r) => setTimeout(r, 2000));
   }
 
-  const mergeRes = await ghRequest(`/pulls/${PR_NUMBER}/merge`, {
+  const mergeRes = await ghRequest(`/pulls/${prNumber}/merge`, {
     method: "PUT",
     body: {
       merge_method: policy.auto_merge?.method || "squash",
       sha: auditedHeadSha,
-      commit_title: `${prTitle} (#${PR_NUMBER})`,
+      commit_title: `${prTitle} (#${prNumber})`,
     },
     allowStatus: [405, 409, 422],
   });
@@ -461,17 +462,17 @@ async function tryAutoSquashMerge(auditedHeadSha, prTitle, prNodeId) {
   };
 }
 
-async function main() {
-  const { data: pr } = await ghRequest(`/pulls/${PR_NUMBER}`);
+async function reviewPullRequest(prNumber) {
+  const { data: pr } = await ghRequest(`/pulls/${prNumber}`);
   if (pr.state !== "open") {
-    console.log(`PR #${PR_NUMBER} is ${pr.state}; skipping.`);
+    console.log(`PR #${prNumber} is ${pr.state}; skipping.`);
     return;
   }
 
   const auditedHeadSha = pr.head.sha;
   const [files, commits, trust] = await Promise.all([
-    paginate(`/pulls/${PR_NUMBER}/files`),
-    paginate(`/pulls/${PR_NUMBER}/commits`),
+    paginate(`/pulls/${prNumber}/files`),
+    paginate(`/pulls/${prNumber}/commits`),
     resolveTrust(pr),
   ]);
 
@@ -570,9 +571,9 @@ async function main() {
     else if (result.hardBlocked) reviewEvent = "REQUEST_CHANGES";
   }
 
-  await syncLabels(labels);
+  await syncLabels(prNumber, labels);
 
-  await ghRequest(`/pulls/${PR_NUMBER}/reviews`, {
+  await ghRequest(`/pulls/${prNumber}/reviews`, {
     method: "POST",
     body: {
       commit_id: auditedHeadSha,
@@ -582,21 +583,39 @@ async function main() {
   });
 
   console.log(
-    `Submitted ${reviewEvent} review for PR #${PR_NUMBER}: Grade ${result.grade} (${result.totalScore}/100)`
+    `Submitted ${reviewEvent} review for PR #${prNumber}: Grade ${result.grade} (${result.totalScore}/100)`
   );
 
   if (canAutoApprove && policy.auto_merge?.enabled) {
-    const mergeOutcome = await tryAutoSquashMerge(auditedHeadSha, pr.title, pr.node_id);
+    const mergeOutcome = await tryAutoSquashMerge(prNumber, auditedHeadSha, pr.title, pr.node_id);
     console.log("Auto-merge outcome:", mergeOutcome);
 
     if (mergeOutcome.merged) {
-      await syncLabels([...labels, "auto-merged"]);
+      await syncLabels(prNumber, [...labels, "auto-merged"]);
     } else if (mergeOutcome.note) {
-      await ghRequest(`/issues/${PR_NUMBER}/comments`, {
+      await ghRequest(`/issues/${prNumber}/comments`, {
         method: "POST",
         body: `${COMMENT_MARKER}\nℹ️ **Auto-Merge Status**: ${mergeOutcome.note}`,
       });
     }
+  }
+}
+
+async function main() {
+  if (EXPLICIT_PR_NUMBER > 0) {
+    await reviewPullRequest(EXPLICIT_PR_NUMBER);
+    return;
+  }
+
+  const openPrs = await paginate("/pulls?state=open");
+  const matched = openPrs.filter((p) => p.head?.sha === HEAD_SHA);
+  if (matched.length === 0) {
+    console.log(`No open pull requests found matching HEAD_SHA=${HEAD_SHA}.`);
+    return;
+  }
+
+  for (const p of matched) {
+    await reviewPullRequest(p.number);
   }
 }
 

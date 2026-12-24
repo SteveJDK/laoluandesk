@@ -1,6 +1,6 @@
 # Contributing & Pull Request Auto-Review Guide
 
-`laoluandesk` uses an automated GitHub PR Grading, Approval, and Squash-Merge pipeline ([`.github/workflows/pr-auto-review.yml`](workflows/pr-auto-review.yml)).
+`laoluandesk` uses a two-stage hardened GitHub PR Grading, Approval, and Squash-Merge pipeline ([`.github/workflows/pr-intake.yml`](workflows/pr-intake.yml) → [`.github/workflows/pr-auto-review.yml`](workflows/pr-auto-review.yml)), executing review policy strictly from `main` without running untrusted PR code.
 
 ## 1. Adding Team Colleagues
 
