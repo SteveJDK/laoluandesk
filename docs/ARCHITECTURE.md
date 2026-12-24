@@ -1,6 +1,6 @@
 # laoluandesk 架构文档
 
-本文档描述 `laoluandesk` 的整体软件架构、纯无中心点对点（P2P）网络通信模型、跨平台采集与输入子系统，以及四端（macOS / Windows / Arch Linux / Android）的构建与打包设计。
+本文档描述 `laoluandesk` 的整体软件架构、纯无中心点对点（P2P）网络通信模型、跨平台采集与输入子系统，以及五端（macOS / Windows / Arch Linux / Android / iOS）的构建与打包设计。
 
 ## 1. 总体分层架构
 
@@ -25,6 +25,7 @@ flowchart TD
     - Windows：`flutter/windows/runner/main.cpp` -> `LoadLibraryA("liblaoluandesk.dll")` -> `laoluandesk_core_main_args`
     - macOS：`flutter/macos/Runner/MainFlutterWindow.swift` -> `laoluandesk_core_main()`（链接 `libliblaoluandesk.dylib`）
     - Android：`flutter/android/app/src/main/kotlin/ffi.kt` -> `System.loadLibrary("laoluandesk")` -> `Java_ffi_FFI_*`
+    - iOS：`flutter/ios/Runner/AppDelegate.swift` -> `dummy_method_to_enforce_bundling()`（静态链接 `target/aarch64-apple-ios/release/libliblaoluandesk.a`）
 - **Rust 核心层（`src/`、`libs/base/`、`libs/hbb_common/`）**：
   - 负责所有网络协议、音视频流编解码、端到端密钥协商、密码校验、文件传输、终端 PTY 及后台常驻服务。
 
@@ -109,6 +110,16 @@ sequenceDiagram
   - 文件传输使用 Android SAF 虚拟根目录 `/@laoluandesk/`；
   - 发布版 APK 默认使用独立证书 `flutter/android/app/laoluandesk-release.jks` 签名。
 
+### 3.5 iOS / iPadOS（arm64 无签名 `unsigned.ipa` 主控端）
+- **静态链接与包标识**：
+  - Bundle ID 为 `com.laoluandesk.app`（显示名称 `LaoluanDesk`，URL Scheme `laoluandesk://`），最低部署版本 `iOS 15.0`；
+  - Rust 核心与 `vcpkg`（`arm64-ios`：`aom`、`libvpx`、`libyuv`、`opus`、`libjpeg-turbo`、`ffmpeg`、`libsodium`）统一打包进静态库 `libliblaoluandesk.a` 由 Xcode 链接。
+- **局域网与 Tailscale P2P 发现**：
+  - `Info.plist` 声明 `NSLocalNetworkUsageDescription`，应用启动时自动绑定 `UDP 28119` 被动接收桌面端局域网广播与 Tailscale 6 秒单播 `announce` 信标，并发起主动发现扫描；
+  - 受 iOS 沙盒约束，`SERVER_ACTIVE` 在 iOS 恒为关闭（仅作为主控端发起 `TCP 28118` 直连，不对外宣告可被控服务）。
+- **无凭据构建与自签兼容**：
+  - `Runner.entitlements` 已清空所有付费开发者专属特权（如 `aps-environment`、`wifi-info`），CI 通过 `flutter build ios --release --no-codesign` 产出纯净 `Payload/Runner.app` 压缩为 `laoluandesk-<version>-ios-arm64-unsigned.ipa`，支持使用者使用 Sideloadly / AltStore / SideStore（含免费 Apple ID）、Feather / ESign 或 TrollStore 自行签名安装。
+
 ## 4. 模块与目录职责
 
 | 路径 | 职责 |
@@ -123,4 +134,5 @@ sequenceDiagram
 | `libs/base/` | 配置键常量、文件传输与跨平台辅助逻辑 |
 | `libs/scrap/` | 视频采集、硬件/软件编解码与 DRM 抓取动态加载 |
 | `flutter/lib/` | 桌面端与移动端 Flutter 界面及状态管理 |
-| `.github/workflows/build-all.yml` | 四端（macOS / Windows / Arch / Android）CI 构建工作流 |
+| `.github/workflows/build-all.yml` | 五端（macOS / Windows / Arch / Android / iOS）CI 构建与发布工作流 |
+| `.github/workflows/pr-auto-review.yml` | 100 分制五维 PR 自动评级、自动 Approve 与自动 Squash 合并工作流 |

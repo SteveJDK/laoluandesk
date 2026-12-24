@@ -37,7 +37,8 @@ lazy_static! {
 }
 
 static LISTENER_STARTED: AtomicBool = AtomicBool::new(false);
-static SERVER_ACTIVE: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+static SERVER_ACTIVE: AtomicBool =
+    AtomicBool::new(!cfg!(any(target_os = "android", target_os = "ios")));
 const PASSIVE_PEER_TTL: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub(crate) fn set_server_active(active: bool) {
@@ -89,7 +90,6 @@ fn bind_only_v6_udp(port: u16) -> ResultType<std::net::UdpSocket> {
     Ok(sock.into_udp_socket())
 }
 
-#[cfg(not(target_os = "ios"))]
 pub(crate) fn ensure_listening() {
     if LISTENER_STARTED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -104,10 +104,6 @@ pub(crate) fn ensure_listening() {
     }
 }
 
-#[cfg(target_os = "ios")]
-pub(crate) fn ensure_listening() {}
-
-#[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
     let port = get_broadcast_port();
     let v4_res = std::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)));
@@ -132,34 +128,65 @@ pub(super) fn start_listening() -> ResultType<()> {
     listen_loop(socket)
 }
 
-#[cfg(not(target_os = "ios"))]
 fn build_self_peer_discovery(cmd: &str, peer_addr: Option<&SocketAddr>) -> PeerDiscovery {
+    #[cfg(not(target_os = "ios"))]
     let self_mac = peer_addr
         .and_then(|addr| get_ipaddr_by_peer(addr))
         .map(|self_addr| get_mac(&self_addr))
         .unwrap_or_default();
+    #[cfg(target_os = "ios")]
+    let self_mac = {
+        let _ = peer_addr;
+        String::new()
+    };
     let mut hostname = crate::whoami_hostname();
     if hostname == "localhost" {
         hostname = "unknown".to_owned();
     }
+    #[cfg(not(target_os = "ios"))]
+    let platform = whoami::platform().to_string();
+    #[cfg(target_os = "ios")]
+    let platform = "iOS".to_owned();
     PeerDiscovery {
         cmd: cmd.to_owned(),
         mac: self_mac,
         id: Config::get_id(),
         hostname,
         username: crate::platform::get_active_username(),
-        platform: whoami::platform().to_string(),
+        platform,
         ..Default::default()
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[inline]
+fn is_local_or_tailscale_sender(sender_ip: IpAddr) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    {
+        is_local_ping(sender_ip, default_net::get_interfaces)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        match normalize_ip(sender_ip) {
+            IpAddr::V4(ip) => {
+                ip.is_private()
+                    || ip.is_link_local()
+                    || ip.is_loopback()
+                    || matches!(ip.octets(), [100, 64..=127, ..])
+            }
+            IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
+}
+
 fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
     loop {
         let mut buf = [0; 2048];
         if let Ok((len, addr)) = socket.recv_from(&mut buf) {
             let sender_ip = normalize_ip(addr.ip());
-            if !is_local_ping(sender_ip, default_net::get_interfaces) {
+            if !is_local_or_tailscale_sender(sender_ip) {
                 continue;
             }
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
@@ -212,7 +239,6 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 fn is_tailscale_ip(ip: IpAddr) -> bool {
     match normalize_ip(ip) {
         IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
@@ -223,7 +249,6 @@ fn is_tailscale_ip(ip: IpAddr) -> bool {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 fn upsert_discovered_peer(sender_ip: IpAddr, p: &PeerDiscovery) {
     let sender_ip = normalize_ip(sender_ip);
     if !discovery::valid_peer(p) {
@@ -410,11 +435,13 @@ pub async fn discover_async() -> ResultType<()> {
 }
 
 pub fn send_wol(id: String) {
+    #[cfg(not(target_os = "ios"))]
     let interfaces = default_net::get_interfaces();
     for peer in &config::LanPeers::load().peers {
         if peer.id == id {
             for (_, mac) in peer.ip_mac.iter() {
                 if let Ok(mac_addr) = mac.parse() {
+                    #[cfg(not(target_os = "ios"))]
                     for interface in &interfaces {
                         for ipv4 in &interface.ipv4 {
                             // remove below mask check to avoid unexpected bug
@@ -422,6 +449,11 @@ pub fn send_wol(id: String) {
                             log::info!("Send wol to {mac_addr} of {}", ipv4.addr);
                             allow_err!(wol::send_wol(mac_addr, None, Some(IpAddr::V4(ipv4.addr))));
                         }
+                    }
+                    #[cfg(target_os = "ios")]
+                    {
+                        log::info!("Send wol broadcast to {mac_addr}");
+                        allow_err!(wol::send_wol(mac_addr, None, None));
                     }
                 }
             }

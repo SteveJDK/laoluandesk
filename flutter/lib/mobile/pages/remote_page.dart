@@ -858,9 +858,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _registerMobileChatShortcut() {
-    if (!isMobile) return;
-    gFFI.shortcutModel.register(kShortcutActionToggleChat,
-        () => onPressedTextChat(widget.id, requestSoftKeyboard: false));
+    // Chat disabled in serverless LaoluanDesk P2P build.
   }
 
   onPressedTextChat(String id, {bool requestSoftKeyboard = true}) {

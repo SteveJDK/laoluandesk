@@ -475,6 +475,7 @@ impl Client {
 
         // 3. Discovered LAN / Tailscale peer matched by ID or hostname in LanPeers
         let lookup_discovered_ips = |query: &str| -> Vec<String> {
+            #[cfg(not(target_os = "ios"))]
             let local_v4_nets: Vec<(u32, u32)> = default_net::get_interfaces()
                 .into_iter()
                 .flat_map(|iface| iface.ipv4)
@@ -487,6 +488,8 @@ impl Client {
                     }
                 })
                 .collect();
+            #[cfg(target_os = "ios")]
+            let local_v4_nets: Vec<(u32, u32)> = Vec::new();
             let ip_rank = |ip_str: &str| -> u8 {
                 match ip_str.parse::<std::net::IpAddr>() {
                     Ok(std::net::IpAddr::V4(v4)) => {
@@ -498,7 +501,7 @@ impl Client {
                             let same_subnet = local_v4_nets
                                 .iter()
                                 .any(|(net, mask)| (addr_u32 & *mask) == *net);
-                            if same_subnet {
+                            if same_subnet || (cfg!(target_os = "ios") && v4.is_private()) {
                                 // Direct same-subnet LAN IPv4
                                 0
                             } else {

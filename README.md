@@ -15,7 +15,7 @@
 `laoluandesk` 是一款基于 Rust 核心与 Flutter 界面构建的跨平台远程桌面软件，专为**纯局域网（LAN）**与 **Tailscale 私有组网**环境设计：
 
 - **零中心节点**：不依赖任何公网中继服务器、ID 注册服务器或外部 API，无版本更新轮询与外部遥测。
-- **四端全覆盖**：原生支持 **macOS（Apple Silicon / Intel）**、**Windows（x86_64）**、**Arch Linux（x86_64 `.pkg.tar.zst`）** 与 **Android（arm64-v8a / armeabi-v7a）**。
+- **五端全覆盖**：原生支持 **macOS（Apple Silicon / Intel）**、**Windows（x86_64）**、**Arch Linux（x86_64 `.pkg.tar.zst`）**、**Android（arm64-v8a / armeabi-v7a）** 与 **iOS / iPadOS（arm64 无签名 `unsigned.ipa` 主控端）**。
 - **原生体验**：桌面端与移动端提供完整的远程控制、文件传输、剪贴板同步、音视频硬件编解码、多显示器切换与终端会话能力。
 
 ## 核心特性
@@ -48,7 +48,7 @@
 ## 目录结构
 
 - `src/`：Rust 服务端、客户端会话、编解码、输入/剪贴板、局域网与 Tailscale 发现、跨平台系统服务
-- `flutter/`：跨平台 Flutter UI（桌面端 `lib/desktop/`、移动端 `lib/mobile/`、共享状态与组件 `lib/common/`、`lib/models/`）及各平台原生 Runner（`linux/`、`macos/`、`windows/`、`android/`）
+- `flutter/`：跨平台 Flutter UI（桌面端 `lib/desktop/`、移动端 `lib/mobile/`、共享状态与组件 `lib/common/`、`lib/models/`）及各平台原生 Runner（`linux/`、`macos/`、`windows/`、`android/`、`ios/`）
 - `libs/hbb_common/`：共享网络协议、套接字封装、加密传输与配置存储
 - `libs/base/`：客户端配置键、文件传输与跨平台基础工具
 - `libs/scrap/`：跨平台屏幕采集（Wayland/PipeWire、DRM/KMS、X11、DXGI、ScreenCaptureKit、Android MediaProjection）与编解码
@@ -57,23 +57,30 @@
 - `libs/portable/`：Windows 单文件便携/安装打包器
 - `res/`：Arch `PKGBUILD`、systemd 服务、桌面入口文件、图标与打包配置
 - `scripts/`：本机 Arch Linux 与 Android 构建脚本
-- `.github/workflows/build-all.yml`：四端（macOS / Windows / Arch / Android）自动化构建工作流
+- `.github/workflows/build-all.yml`：五端（macOS / Windows / Arch / Android / iOS）自动化构建工作流
 
 更详细的分层架构与通信流程请阅读 [架构文档 (docs/ARCHITECTURE.md)](docs/ARCHITECTURE.md)。
 
-## 构建指南
+## 构建与安装指南
 
-### 1. GitHub Actions 四端自动化编译（3 小时冷静期合并打包 + 手动触发）
+### 1. GitHub Actions 五端自动化编译（3 小时冷静期合并打包 + 手动触发）
 
-仓库内置四端自动化打包与 Release 发布流水线（`.github/workflows/build-all.yml`）：
+仓库内置五端自动化打包与 Release 发布流水线（`.github/workflows/build-all.yml`）：
 
-1. **定时冷静期合并构建**：每 **3 小时**自动检查 `main` 分支是否有新提交，多次连续提交会自动合并为一次四端打包发布，避免频繁触发队列；
-2. **随时手动打包**：进入仓库 **Actions -> `Build laoluandesk (macOS, Windows, Arch, Android)` -> `Run workflow`** 可立即触发全平台打包并更新 [GitHub Releases](https://github.com/SteveJDK/laoluandesk/releases)；
-3. 流水线无需配置额外外部签名密钥，并行产出：
-   - **macOS**：`laoluandesk-<version>-macos-aarch64.dmg`、`laoluandesk-<version>-macos-x86_64.dmg`
+1. **定时冷静期合并构建**：每 **3 小时**自动检查 `main` 分支是否有新提交，多次连续提交会自动合并为一次五端打包发布，避免频繁触发队列；
+2. **随时手动打包**：进入仓库 **Actions -> `Build laoluandesk (macOS, Windows, Arch, Android, iOS)` -> `Run workflow`** 可立即触发全平台打包并更新 [GitHub Releases](https://github.com/SteveJDK/laoluandesk/releases)；
+3. 流水线无需配置任何外部 Apple / Android 开发者凭据，并行产出：
+   - **macOS**：`laoluandesk-<version>-macos-aarch64.dmg`、`laoluandesk-<version>-macos-x86_64.dmg`（首次从 Release 下载安装后若遇 macOS 隔离拦截，执行 `xattr -cr /Applications/laoluandesk.app` 即可）
    - **Windows**：`laoluandesk-<version>-windows-x86_64.exe`、`laoluandesk-<version>-windows-x86_64-bundle.zip`
    - **Arch Linux**：`laoluandesk-<version>-<pkgrel>-x86_64.pkg.tar.zst`
    - **Android**：`laoluandesk-<version>-android-arm64-v8a.apk`、`laoluandesk-<version>-android-armeabi-v7a.apk`
+   - **iOS / iPadOS（无签名自签包）**：`laoluandesk-<version>-ios-arm64-unsigned.ipa`
+
+> [!WARNING]
+> **iOS 无签名安装包（`unsigned.ipa`）安装须知**：
+> - Releases 中发布的 `laoluandesk-<version>-ios-arm64-unsigned.ipa` 为**未签名（Unsigned）真机安装包**，未内置任何 Apple 开发者证书或描述文件（Provisioning Profile），**无法在普通未越狱设备上直接点击安装，需要使用者具备一定的 iOS 自签名 / 侧载技术能力**。
+> - 已裁剪所有付费开发者专属 Entitlements，兼容主流自签/侧载方案：可使用 **Sideloadly / AltStore / SideStore**（配合个人免费或付费 Apple ID 自签，免费 ID 需按工具机制 7 天续签）、**Feather / ESign（轻松签）**（配合个人证书重签）或 **TrollStore（巨魔商店）** 安装。
+> - 受 iOS 系统沙盒限制，iOS / iPadOS 端仅作为**主控端**使用（完整支持局域网 `28119/udp` 自动发现及局域网 / Tailscale `28118/tcp` 点对点远控其他桌面与 Android 设备），不支持被远程控制。
 
 ### 2. 本机快速构建 Arch Linux 与 Android 安装包
 

@@ -1,4 +1,4 @@
-name: Build laoluandesk (macOS, Windows, Arch, Android)
+name: Build laoluandesk (macOS, Windows, Arch, Android, iOS)
 
 on:
   # Batched cooldown schedule: check every 3 hours (at most 1 automatic build per 3h window,
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: "1.5.10"
+  VERSION: "1.5.11"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
   CARGO_NDK_VERSION: "3.1.2"
@@ -553,6 +553,122 @@ jobs:
           name: laoluandesk-android-${{ matrix.job.abi }}
           path: laoluandesk-${{ env.VERSION }}-android-${{ matrix.job.abi }}.apk
 
+  build-ios:
+    name: iOS (arm64 unsigned IPA)
+    needs: [check-gate, generate-bridge]
+    if: needs.check-gate.outputs.should_build == 'true' && needs.generate-bridge.result == 'success'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify iOS brand & unsigned entitlement hygiene
+        run: |
+          bad=0
+          grep -rn -iE 'rustdesk|carriez|HZF9JMC8YN' flutter/ios && bad=1
+          grep -q '<dict/>' flutter/ios/Runner/Runner.entitlements || bad=1
+          [ "$bad" = 0 ]
+
+      - name: Install build runtime & NASM 2.16
+        run: |
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          command -v pod >/dev/null 2>&1 || brew install cocoapods
+          wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          chmod +x "$PWD/nasm-2.16.03/nasm"
+          echo "$PWD/nasm-2.16.03" >> "$GITHUB_PATH"
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Prepare Flutter & patches
+        shell: bash
+        run: |
+          FLUTTER_DIR="$(dirname "$(dirname "$(which flutter)")")"
+          pushd "$FLUTTER_DIR"
+          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: aarch64-apple-ios
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ios-arm64
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: ios-arm64
+
+      - name: Compile vcpkg libraries for iOS (arm64-ios)
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+          ls -la "$VCPKG_ROOT/installed/arm64-ios/lib"
+
+      - name: Compile native Rust static library & Unsigned IPA
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export BINDGEN_EXTRA_CLANG_ARGS="-isysroot ${IOS_SDK_PATH} -target arm64-apple-ios15.0"
+          export SODIUM_LIB_DIR="${VCPKG_ROOT}/installed/arm64-ios/lib"
+
+          cargo build --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+          ls -lh target/aarch64-apple-ios/release/libliblaoluandesk.a
+
+          pushd flutter/ios
+          pod install || pod install --repo-update || pod update
+          popd
+
+          pushd flutter
+          flutter build ios --release --no-codesign
+          popd
+
+          APP_BUNDLE="flutter/build/ios/iphoneos/Runner.app"
+          test -f "${APP_BUNDLE}/Runner"
+          python3 - <<'PY'
+          import plistlib
+          with open("flutter/build/ios/iphoneos/Runner.app/Info.plist", "rb") as f:
+              info = plistlib.load(f)
+          print("Built iOS Bundle:", info.get("CFBundleIdentifier"), info.get("CFBundleDisplayName"), info.get("CFBundleShortVersionString"))
+          assert info.get("CFBundleIdentifier") == "com.laoluandesk.app", info.get("CFBundleIdentifier")
+          assert info.get("CFBundleDisplayName") == "LaoluanDesk", info.get("CFBundleDisplayName")
+          assert "NSLocalNetworkUsageDescription" in info, "Missing NSLocalNetworkUsageDescription"
+          PY
+
+          rm -rf "${APP_BUNDLE}/_CodeSignature" "${APP_BUNDLE}/embedded.mobileprovision" ios_ipa_stage
+          mkdir -p ios_ipa_stage/Payload
+          cp -R "${APP_BUNDLE}" ios_ipa_stage/Payload/Runner.app
+          pushd ios_ipa_stage
+          ditto -c -k --sequesterRsrc --keepParent Payload "../laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa"
+          popd
+          rm -rf ios_ipa_stage
+          ls -lh "laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa"
+
+      - name: Upload iOS Unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-ios-arm64-unsigned
+          path: laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa
+
   publish-release:
     name: Publish GitHub Release
     if: >-
@@ -562,8 +678,9 @@ jobs:
       (needs.build-macos.result == 'success' ||
        needs.build-windows.result == 'success' ||
        needs.build-arch.result == 'success' ||
-       needs.build-android.result == 'success')
-    needs: [check-gate, build-macos, build-windows, build-arch, build-android]
+       needs.build-android.result == 'success' ||
+       needs.build-ios.result == 'success')
+    needs: [check-gate, build-macos, build-windows, build-arch, build-android, build-ios]
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
@@ -578,4 +695,26 @@ jobs:
         with:
           tag_name: ${{ needs.check-gate.outputs.release_tag }}
           generate_release_notes: true
+          body: |
+            ## 📦 LaoluanDesk ${{ needs.check-gate.outputs.release_tag }} — 五端安装包说明
+
+            纯局域网（LAN）与 Tailscale 点对点（P2P）无中心远程桌面（默认直连端口 **TCP `28118`**，自动发现端口 **UDP `28119`**）。
+
+            | 平台 | 安装包文件 | 说明 |
+            | :--- | :--- | :--- |
+            | **macOS (Apple Silicon)** | `laoluandesk-${{ env.VERSION }}-macos-aarch64.dmg` | M1/M2/M3/M4 原生包（若遇系统隔离提示，执行 `xattr -cr /Applications/laoluandesk.app`） |
+            | **macOS (Intel)** | `laoluandesk-${{ env.VERSION }}-macos-x86_64.dmg` | Intel Mac 安装包 |
+            | **Windows (x86_64)** | `laoluandesk-${{ env.VERSION }}-windows-x86_64.exe` / `*-bundle.zip` | 单文件安装/便携版与免安装压缩包 |
+            | **Arch Linux (x86_64)** | `laoluandesk-${{ env.VERSION }}-*-x86_64.pkg.tar.zst` | 使用 `sudo pacman -U` 直接安装 |
+            | **Android** | `laoluandesk-${{ env.VERSION }}-android-arm64-v8a.apk` / `*-armeabi-v7a.apk` | 已签名 APK，可直接下载安装 |
+            | **iOS / iPadOS (无签名包)** | `laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa` | **未签名真机包（需自签名/侧载，详见下方说明）** |
+
+            > [!WARNING]
+            > ### ⚠️ iOS 无签名安装包（`*-ios-arm64-unsigned.ipa`）重要提示
+            > 1. **未内置任何开发者签名凭据**：该 `.ipa` 由云端流水线通过 `--no-codesign` 无凭据构建，**无法在普通未越狱 iPhone / iPad 上直接通过 Safari 点击或隔空投送安装，需要使用者具备一定的 iOS 自签名与侧载技术能力**。
+            > 2. **推荐安装方式**（已移除所有付费专属 Entitlements，兼容免费与付费签名方案）：
+            >    - **个人 Apple ID 自签**：使用 **Sideloadly**、**AltStore** 或 **SideStore** 登录个人 Apple ID 自签名后安装（免费 Apple ID 需按工具机制每 7 天续签一次）；
+            >    - **证书重签工具**：使用 **Feather**、**ESign（轻松签）** 等工具导入你自己的个人/开发者证书签名后安装；
+            >    - **TrollStore（巨魔商店）**：在支持巨魔的系统版本上可直接导入免签永久安装。
+            > 3. **功能范围**：受 iOS 系统沙盒限制，iOS / iPadOS 端仅作为**主控端**（完整支持局域网 `28119/udp` 自动发现与局域网 / Tailscale `28118/tcp` 点对点远控桌面及 Android 设备），不支持被远程控制。
           files: ./release-artifacts/laoluandesk-*

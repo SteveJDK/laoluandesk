@@ -13,7 +13,6 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
-import '../../common/widgets/login.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
@@ -167,53 +166,49 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       var update = false;
 
-      if (_hasIgnoreBattery) {
-        if (await checkAndUpdateIgnoreBatteryStatus()) {
+      if (isAndroid) {
+        if (_hasIgnoreBattery) {
+          if (await checkAndUpdateIgnoreBatteryStatus()) {
+            update = true;
+          }
+        }
+
+        if (await checkAndUpdateStartOnBoot()) {
           update = true;
         }
-      }
 
-      if (await checkAndUpdateStartOnBoot()) {
-        update = true;
-      }
-
-      // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
-      var enableStartOnBoot =
-          await gFFI.invokeMethod(AndroidChannel.kGetStartOnBootOpt);
-      if (enableStartOnBoot) {
-        if (!await canStartOnBoot()) {
-          enableStartOnBoot = false;
-          gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, false);
+        // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
+        var enableStartOnBoot =
+            (await gFFI.invokeMethod(AndroidChannel.kGetStartOnBootOpt)) ==
+                true;
+        if (enableStartOnBoot) {
+          if (!await canStartOnBoot()) {
+            enableStartOnBoot = false;
+            gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, false);
+          }
         }
-      }
 
-      if (enableStartOnBoot != _enableStartOnBoot) {
-        update = true;
-        _enableStartOnBoot = enableStartOnBoot;
-      }
+        if (enableStartOnBoot != _enableStartOnBoot) {
+          update = true;
+          _enableStartOnBoot = enableStartOnBoot;
+        }
 
-      var checkUpdateOnStartup =
-          mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate);
-      if (checkUpdateOnStartup != _checkUpdateOnStartup) {
-        update = true;
-        _checkUpdateOnStartup = checkUpdateOnStartup;
-      }
+        var floatingWindowDisabled =
+            bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == "Y" ||
+                !await AndroidPermissionManager.check(kSystemAlertWindow);
+        if (floatingWindowDisabled != _floatingWindowDisabled) {
+          update = true;
+          _floatingWindowDisabled = floatingWindowDisabled;
+        }
 
-      var floatingWindowDisabled =
-          bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == "Y" ||
-              !await AndroidPermissionManager.check(kSystemAlertWindow);
-      if (floatingWindowDisabled != _floatingWindowDisabled) {
-        update = true;
-        _floatingWindowDisabled = floatingWindowDisabled;
-      }
-
-      final keepScreenOn = _floatingWindowDisabled
-          ? KeepScreenOn.never
-          : optionToKeepScreenOn(
-              bind.mainGetLocalOption(key: kOptionKeepScreenOn));
-      if (keepScreenOn != _keepScreenOn) {
-        update = true;
-        _keepScreenOn = keepScreenOn;
+        final keepScreenOn = _floatingWindowDisabled
+            ? KeepScreenOn.never
+            : optionToKeepScreenOn(
+                bind.mainGetLocalOption(key: kOptionKeepScreenOn));
+        if (keepScreenOn != _keepScreenOn) {
+          update = true;
+          _keepScreenOn = keepScreenOn;
+        }
       }
 
       final fingerprint = await bind.mainGetFingerprint();
@@ -234,12 +229,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         _myId = myId;
       }
 
-      final isUsingPublicServer = await bind.mainIsUsingPublicServer();
-      if (_isUsingPublicServer != isUsingPublicServer) {
-        update = true;
-        _isUsingPublicServer = isUsingPublicServer;
-      }
-
       if (update) {
         setState(() {});
       }
@@ -254,7 +243,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && isAndroid) {
       () async {
         final ibs = await checkAndUpdateIgnoreBatteryStatus();
         final sob = await checkAndUpdateStartOnBoot();
@@ -556,7 +545,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               title: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(translate('Keep RustDesk background service')),
+                    Text(translate('Keep LaoluanDesk background service')),
                     Text('* ${translate('Ignore Battery Optimizations')}',
                         style: Theme.of(context).textTheme.bodySmall),
                   ]),
@@ -618,22 +607,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
           gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
         }));
-
-    if (!bind.isCustomClient()) {
-      enhancementsTiles.add(
-        SettingsTile.switchTile(
-          initialValue: _checkUpdateOnStartup,
-          title:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(translate('Check for software update on startup')),
-          ]),
-          onToggle: (bool toValue) async {
-            await mainSetLocalBoolOption(kOptionEnableCheckUpdate, toValue);
-            setState(() => _checkUpdateOnStartup = toValue);
-          },
-        ),
-      );
-    }
 
     enhancementsTiles.add(
       SettingsTile.switchTile(
@@ -773,8 +746,22 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 });
               },
             ),
+          if (isIOS && !incomingOnly)
+            SettingsTile.switchTile(
+              title: Text(translate('Show terminal extra keys')),
+              initialValue: _showTerminalExtraKeys,
+              onToggle: (bool v) async {
+                await mainSetLocalBoolOption(
+                    kOptionEnableShowTerminalExtraKeys, v);
+                final newValue = mainGetLocalBoolOptionSync(
+                    kOptionEnableShowTerminalExtraKeys);
+                setState(() {
+                  _showTerminalExtraKeys = newValue;
+                });
+              },
+            ),
         ]),
-        if (isAndroid)
+        if (isAndroid || isIOS)
           SettingsSection(title: Text(translate('Hardware Codec')), tiles: [
             SettingsTile.switchTile(
               title: Text(translate('Enable hardware codec')),
@@ -1005,10 +992,9 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
 void showAbout(OverlayDialogManager dialogManager) {
   dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
-      title: Text(translate('About RustDesk')),
+      title: Text(translate('About LaoluanDesk')),
       content: Wrap(direction: Axis.vertical, spacing: 12, children: [
         Text('Version: $version'),
-
       ]),
       actions: [],
     );

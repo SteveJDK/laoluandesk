@@ -314,7 +314,7 @@ def main():
         make_adaptive_fg(mono_white, fg_px).save(d_dir / "ic_launcher_monochrome.png", optimize=True)
         mono_white.resize((stat_px, stat_px), Image.Resampling.LANCZOS).save(d_dir / "ic_stat_logo.png", optimize=True)
 
-    # 6. iOS AppIcon set (unified to full-bleed Day crest on warm white-jade)
+    # 6. iOS AppIcon set (unified to full-bleed Day crest on warm white-jade) & LaunchImage
     ios_dir = ROOT / "flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset"
     if ios_dir.exists():
         ios_flat = Image.new("RGB", (1024, 1024), (245, 244, 236))
@@ -324,6 +324,11 @@ def main():
             with Image.open(png) as old_im:
                 sz = old_im.size
             ios_flat.resize(sz, Image.Resampling.LANCZOS).save(png, optimize=True)
+
+    ios_launch_dir = ROOT / "flutter/ios/Runner/Assets.xcassets/LaunchImage.imageset"
+    if ios_launch_dir.exists():
+        for fname, px in [("LaunchImage.png", 168), ("LaunchImage@2x.png", 336), ("LaunchImage@3x.png", 504)]:
+            day_crest.resize((px, px), Image.Resampling.LANCZOS).save(ios_launch_dir / fname, optimize=True)
 
     print("SUCCESS: Unified all platforms to full-bleed transparent Daytime '老乱' logo & icons!")
 

@@ -4,7 +4,7 @@
 
 ## Verification
 
-- Platforms tested (macOS / Windows / Arch Linux / Android):
+- Platforms tested (macOS / Windows / Arch Linux / Android / iOS):
 - Direct P2P (TCP 28118) & Discovery (UDP 28119) verified over LAN / Tailscale:
 - Build / unit test results:
 

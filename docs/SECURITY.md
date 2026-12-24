@@ -11,6 +11,7 @@
 - All direct TCP sessions on port `28118` perform end-to-end key exchange and authenticated encryption via `libsodium`.
 - Incoming connections require either explicit interactive user approval or a valid one-time / permanent password configured on the host.
 - Android screen capture and remote touch require explicit Android system permission grants (`MediaProjection` and `AccessibilityService`).
+- iOS / iPadOS operates strictly as an outgoing P2P controller (`NSLocalNetworkUsageDescription` for LAN/Tailscale discovery & direct control) and ships as an unsigned `.ipa` with zero paid-only entitlements so users control their own signing identity during sideloading.
 
 ## Operational Recommendations
 

@@ -9,31 +9,39 @@ A serverless, peer-to-peer remote desktop application built with Rust and Flutte
 - [中文说明 (README.md)](../README.md)
 - [Architecture Guide (ARCHITECTURE.md)](ARCHITECTURE.md)
 - [Security Overview (SECURITY.md)](SECURITY.md)
+- [Contributing & PR Auto-Review (../.github/CONTRIBUTING.md)](../.github/CONTRIBUTING.md)
 
 ## Highlights
 
-- **Zero Central Servers**: No public rendezvous servers, relay servers, telemetry, or external update checks.
+- **Zero Central Servers**: No public rendezvous servers, relay servers, account login, chat popups, telemetry, or external update checks.
 - **Direct P2P Out of the Box**: Direct IP listener (`direct-server`) is enabled by default on **TCP `28118`**.
-- **LAN + Tailscale Auto-Discovery**: Uses **UDP `28119`** for LAN broadcast discovery and automatic Tailscale peer unicast discovery (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), plus P2P online status probing.
+- **LAN + Tailscale Auto-Discovery**: Uses **UDP `28119`** for LAN broadcast discovery and automatic Tailscale peer unicast announcements/discovery (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), plus P2P online status probing.
 - **Direct Addressing**: Connect by LAN IP, Tailscale IPv4/IPv6, Tailscale MagicDNS hostname, `host:port`, or discovered/recent/favorite peer cards.
-- **Cross-Platform**: Supports **macOS** (Apple Silicon & Intel), **Windows** (x86_64), **Arch Linux** (`.pkg.tar.zst`), and **Android** (`com.laoluandesk.app`, release-signed APK).
+- **5-Platform Coverage**: Supports **macOS** (Apple Silicon & Intel), **Windows** (`x86_64`), **Arch Linux** (`x86_64` `.pkg.tar.zst`), **Android** (`arm64-v8a` & `armeabi-v7a`, release-signed APK), and **iOS / iPadOS** (`arm64` unsigned `.ipa` outgoing P2P controller).
 
-## Build
+## Build & Installation
 
-### GitHub Actions (All 4 Platforms)
+### 1. GitHub Actions (All 5 Platforms — 3-Hour Cooldown + Manual Dispatch)
 
-Push the repository to your private GitHub repo and run **Actions -> `Build laoluandesk (macOS, Windows, Arch, Android)`** (`.github/workflows/build-all.yml`), or push a `v*` tag to publish release artifacts for macOS, Windows, Arch Linux, and Android.
+`.github/workflows/build-all.yml` builds and publishes all 5 platforms without requiring any external Apple or Android developer credentials:
 
-### Local Build (Arch Linux / Android)
+- **Scheduled 3-Hour Cooldown**: Checks `main` every 3 hours and batches multiple merged commits into a single multi-platform release build.
+- **Manual On-Demand Packaging**: Trigger **Actions → `Build laoluandesk (macOS, Windows, Arch, Android, iOS)` → `Run workflow`** anytime to publish directly to [GitHub Releases](https://github.com/SteveJDK/laoluandesk/releases).
+
+> [!WARNING]
+> **Unsigned iOS Package (`laoluandesk-<version>-ios-arm64-unsigned.ipa`) Notice**:
+> - The iOS `.ipa` published on GitHub Releases is **unsigned** (built with `--no-codesign` and zero bundled Apple Developer certificates or provisioning profiles). **It cannot be installed directly via Safari/AirDrop on stock devices and requires technical iOS sideloading / self-signing familiarity.**
+> - All paid-only Apple entitlements have been stripped for maximum compatibility: sign and sideload it yourself using **Sideloadly / AltStore / SideStore** (works with a free or paid personal Apple ID; free IDs require 7-day refresh), **Feather / ESign** (with your own certificate), or install directly via **TrollStore** on supported iOS versions.
+> - Due to iOS OS sandbox constraints, iOS / iPadOS acts strictly as an **outgoing P2P controller** (discovering via UDP `28119` and controlling macOS, Windows, Arch Linux, and Android hosts over TCP `28118`).
+
+### 2. Fast Local Builds (Arch Linux / Android)
 
 ```bash
-# Arch Linux (.pkg.tar.zst)
-./scripts/build-arch.sh
+# Incremental local Arch Linux package (.pkg.tar.zst)
+./scripts/build-arch-local.sh
 
-# Android Release APK
-export VCPKG_ROOT=/path/to/vcpkg
-export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/<ndk-version>
-./scripts/build-android.sh arm64-v8a
+# Incremental cached containerized Android arm64-v8a APK
+./scripts/build-android-local.sh
 ```
 
 ## License

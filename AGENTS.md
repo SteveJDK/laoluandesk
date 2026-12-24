@@ -20,11 +20,12 @@
 - **Default Ports**: Direct P2P TCP listener runs on `28118` (`direct-server` enabled by default); LAN broadcast + Tailscale unicast discovery runs on UDP `28119`.
 - **Brand & Identifiers**:
   - App / binary name: `laoluandesk`
-  - Shared library: `liblaoluandesk.so` / `liblaoluandesk.dylib` / `liblaoluandesk.dll`
+  - Shared / static library: `liblaoluandesk.so` / `liblaoluandesk.dylib` / `liblaoluandesk.dll` / `libliblaoluandesk.a` (iOS)
   - Package / Bundle / Application ID: `com.laoluandesk.app`
   - URI scheme: `laoluandesk://`
   - Dart FFI bridge class: `LaoluandeskImpl` (generated with `--class-name Laoluandesk`)
   - Android SAF virtual root: `/@laoluandesk/`
+  - iOS Entitlements (`flutter/ios/Runner/Runner.entitlements`): keep empty (`<dict/>`) so unsigned `.ipa` builds remain compatible with free-Apple-ID self-signing tools.
 
 ## Rust Rules
 
