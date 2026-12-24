@@ -10,7 +10,7 @@ StartupNotify=true
 Categories=Network;RemoteAccess;GTK;
 Keywords=internet;linux;dart;rust;remote-control;p2p;teamviewer;rust-lang;rdp;remote-desktop;vnc;
 Actions=new-window;
-StartupWMClass=laoluandesk
+StartupWMClass=com.laoluandesk.app
 
 X-Desktop-File-Install-Version=0.23
 

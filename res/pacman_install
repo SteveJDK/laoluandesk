@@ -12,6 +12,7 @@ post_install() {
 	systemctl enable laoluandesk
 	systemctl start laoluandesk
 	update-desktop-database
+	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 }
 
 # arg 1:  the new package version
@@ -30,6 +31,7 @@ post_upgrade() {
 	systemctl enable laoluandesk
 	systemctl start laoluandesk
 	update-desktop-database
+	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 }
 
 # arg 1:  the old package version
@@ -44,4 +46,5 @@ post_remove() {
 	rm /usr/share/applications/laoluandesk.desktop || true
 	rm /usr/share/applications/laoluandesk-link.desktop || true
 	update-desktop-database
+	gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 }
