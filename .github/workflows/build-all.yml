@@ -589,12 +589,15 @@ jobs:
 
       - name: Install build runtime & NASM 2.16
         run: |
-          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          brew install autoconf autoconf-archive automake libtool pkg-config
           command -v pod >/dev/null 2>&1 || brew install cocoapods
           wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip -q nasm-2.16.03-macosx.zip
           chmod +x "$PWD/nasm-2.16.03/nasm"
+          if command -v glibtoolize >/dev/null 2>&1 && ! command -v libtoolize >/dev/null 2>&1; then
+            ln -sf "$(command -v glibtoolize)" "$PWD/nasm-2.16.03/libtoolize"
+          fi
           echo "$PWD/nasm-2.16.03" >> "$GITHUB_PATH"
 
       - name: Install Flutter
