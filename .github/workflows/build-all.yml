@@ -1,0 +1,421 @@
+name: Build laoluandesk (macOS, Windows, Arch, Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: "Optional GitHub Release tag to publish artifacts to (e.g. v1.5.5)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+env:
+  VERSION: "1.5.5"
+  RUST_VERSION: "1.75"
+  MAC_RUST_VERSION: "1.81"
+  CARGO_NDK_VERSION: "3.1.2"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  FLUTTER_WINDOWS_ARM_VERSION: "3.44.9"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  NDK_VERSION: "r28c"
+
+permissions:
+  contents: write
+
+jobs:
+  generate-bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: true
+
+  build-macos:
+    name: macOS (${{ matrix.job.arch }})
+    needs: [generate-bridge]
+    runs-on: ${{ matrix.job.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - {
+              target: aarch64-apple-darwin,
+              os: macos-26,
+              arch: aarch64,
+              vcpkg-triplet: arm64-osx,
+              extra-build-args: "--screencapturekit",
+            }
+          - {
+              target: x86_64-apple-darwin,
+              os: macos-26-intel,
+              arch: x86_64,
+              vcpkg-triplet: x64-osx,
+              extra-build-args: "",
+            }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build runtime & NASM 2.16
+        run: |
+          brew install create-dmg
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Prepare Flutter & patches
+        shell: bash
+        run: |
+          if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
+            flutter config --no-enable-swift-package-manager
+            brew install gnu-sed
+            export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+            bash .github/patches/apply_flutter_3.44_source_patches.sh
+          else
+            pushd "$(dirname "$(dirname "$(which flutter)")")"
+            git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+            popd
+          fi
+          pushd "$(dirname "$(which flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: ./
+
+      - name: Setup & install vcpkg dependencies
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Compile vcpkg libraries
+        run: $VCPKG_ROOT/vcpkg install --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build laoluandesk.app & DMG
+        run: |
+          if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
+            MIN_MACOS_VERSION="12.3"
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
+          fi
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          codesign --force --deep --sign - ./flutter/build/macos/Build/Products/Release/laoluandesk.app
+          create-dmg --volname "laoluandesk" --icon "laoluandesk.app" 200 190 --hide-extension "laoluandesk.app" --window-size 800 400 --app-drop-link 600 185 laoluandesk-${{ env.VERSION }}-macos-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/laoluandesk.app
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-macos-${{ matrix.job.arch }}
+          path: laoluandesk-${{ env.VERSION }}-macos-${{ matrix.job.arch }}.dmg
+
+  build-windows:
+    name: Windows (x86_64)
+    needs: [generate-bridge]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM
+        uses: KyleMayes/install-llvm-action@v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Patch Flutter & Windows x64 engine
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          Move-Item -Force windows-x64-release/* "C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/"
+
+      - name: Apply Flutter 3.24 patch & pub get
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$(dirname "$(dirname "$(which flutter)")")"
+          pushd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Install vcpkg dependencies
+        run: |
+          $env:VCPKG_DEFAULT_TRIPLET="x64-windows-static"
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static --x-install-root="$env:VCPKG_ROOT/installed"
+
+      - name: Build Windows Flutter & self-extracting portable/installer EXE
+        shell: bash
+        run: |
+          python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./laoluandesk-win
+          runner_res=$(find . -name "Runner.res" | head -n 1 || true)
+          if [ -n "$runner_res" ]; then
+            cp "$runner_res" ./libs/portable/Runner.res
+          fi
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
+          python3 ./generate.py -f ../../laoluandesk-win/ -o . -e ../../laoluandesk-win/laoluandesk.exe
+          popd
+          mkdir -p ./dist-win
+          mv ./target/release/laoluandesk-portable-packer.exe ./dist-win/laoluandesk-${{ env.VERSION }}-windows-x86_64.exe
+          powershell -Command "Compress-Archive -Path ./laoluandesk-win/* -DestinationPath ./dist-win/laoluandesk-${{ env.VERSION }}-windows-x86_64-bundle.zip"
+
+      - name: Upload Windows EXE & ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-windows-x86_64
+          path: ./dist-win/*
+
+  build-arch:
+    name: Arch Linux (x86_64 .pkg.tar.zst)
+    needs: [generate-bridge]
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    steps:
+      - name: Install Arch Linux build dependencies
+        run: |
+          pacman -Syu --noconfirm             git curl wget unzip zip tar zstd python meson ninja cmake clang llvm             nasm yasm pkgconf gtk3 xdotool libxcb libxfixes alsa-lib libva             libappindicator gst-plugins-base gst-plugin-pipewire             libdrm libglvnd mesa wayland wayland-protocols libxkbcommon             libpulse pam opus libvpx aom libyuv libsodium dbus
+
+      - uses: actions/checkout@v4
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Build Arch Linux package (.pkg.tar.zst)
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "${{ env.RUST_VERSION }}"
+          git clone --branch "${{ env.FLUTTER_VERSION }}" --depth 1 https://github.com/flutter/flutter.git /opt/flutter
+          pushd /opt/flutter
+          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          popd
+          mkdir -p /opt/pkgconfig
+          cat > /opt/pkgconfig/libyuv.pc <<'EOF'
+          prefix=/usr
+          exec_prefix=${prefix}
+          libdir=${exec_prefix}/lib
+          includedir=${prefix}/include
+
+          Name: libyuv
+          Description: YUV scaling and conversion library
+          Version: 1.0.0
+          Libs: -L${libdir} -lyuv
+          Cflags: -I${includedir}
+          EOF
+          git config --global --add safe.directory /opt/flutter
+          git config --global --add safe.directory "${{ github.workspace }}"
+          export PATH="/opt/flutter/bin:$HOME/.cargo/bin:$PATH"
+          export PKG_CONFIG_PATH="/opt/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig"
+          export SODIUM_USE_PKG_CONFIG=1
+          export CXXFLAGS="-include cstdint"
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+          cargo build --locked --features flutter,unix-file-copy-paste,drm,drm-wake,linux-pkg-config --lib --release
+          python3 -c "import build; build.ffi_bindgen_function_refactor()"
+          pushd flutter
+          flutter build linux --release
+          strip build/linux/x64/release/bundle/lib/liblaoluandesk.so
+          popd
+          python3 -c "import build; build.build_libdrmtap_so()"
+          useradd -m builder
+          chown -R builder:builder "${{ github.workspace }}/res" "${{ github.workspace }}/third_party/libdrmtap/build-pkg"
+          su builder -c "cd '${{ github.workspace }}/res' && HBB='${{ github.workspace }}' FLUTTER=1 makepkg -f"
+          ls -lh res/laoluandesk-*.pkg.tar.zst
+
+      - name: Upload Arch Linux Package
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-arch-x86_64
+          path: res/laoluandesk-*.pkg.tar.zst
+
+  build-android:
+    name: Android (${{ matrix.job.abi }})
+    needs: [generate-bridge]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - { abi: arm64-v8a, target: aarch64-linux-android, flutter_arch: android-arm64, ndk_script: ./flutter/ndk_arm64.sh, sysroot_triple: aarch64-linux-android }
+          - { abi: armeabi-v7a, target: armv7-linux-androideabi, flutter_arch: android-arm, ndk_script: ./flutter/ndk_arm.sh, sysroot_triple: arm-linux-androideabi }
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake curl git g++ g++-multilib libclang-dev llvm-dev nasm ninja-build openjdk-17-jdk-headless pkg-config unzip wget
+
+      - uses: actions/checkout@v4
+
+      - name: Verify Android JNI hygiene
+        run: |
+          bad=0
+          grep -rnE --include='*.rs' 'fn Java_' src libs | grep -v 'fn Java_ffi_FFI_' && bad=1
+          grep -rl --include='*.kt' 'external fun' flutter/android | grep -vx 'flutter/android/app/src/main/kotlin/ffi.kt' && bad=1
+          grep -rn --include='*.rs' 'com/carriez' src libs && bad=1
+          [ "$bad" = 0 ]
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+
+      - name: Patch Flutter & pub get
+        run: |
+          pushd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Build Android vcpkg dependencies
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: ./flutter/build_android_deps.sh "${{ matrix.job.abi }}"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - name: Prepare Android release signing keystore
+        env:
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH="/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH"
+          if [ -n "$ANDROID_SIGNING_KEY" ]; then
+            echo "$ANDROID_SIGNING_KEY" | base64 -d > ./flutter/android/app/laoluandesk-release.jks
+          else
+            keytool -genkeypair -v               -keystore ./flutter/android/app/laoluandesk-release.jks               -storetype PKCS12               -alias "${ANDROID_KEY_ALIAS:-laoluandesk}"               -keyalg RSA -keysize 2048 -validity 10000               -storepass "${ANDROID_STORE_PASSWORD:-laoluandesk2026}"               -keypass "${ANDROID_KEY_PASSWORD:-laoluandesk2026}"               -dname "CN=laoluandesk, OU=Network, O=laoluandesk, C=SG"
+          fi
+
+      - name: Compile native Rust library & signed Release APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH="/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH"
+          cargo install cargo-ndk --version "${{ env.CARGO_NDK_VERSION }}" --locked
+          ${{ matrix.job.ndk_script }}
+          mkdir -p "./flutter/android/app/src/main/jniLibs/${{ matrix.job.abi }}"
+          cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.job.sysroot_triple }}/libc++_shared.so" "./flutter/android/app/src/main/jniLibs/${{ matrix.job.abi }}/"
+          cp "./target/${{ matrix.job.target }}/release/libliblaoluandesk.so" "./flutter/android/app/src/main/jniLibs/${{ matrix.job.abi }}/liblaoluandesk.so"
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
+          pushd flutter
+          flutter build apk --release --target-platform "${{ matrix.job.flutter_arch }}" --split-per-abi
+          mv "build/app/outputs/flutter-apk/app-${{ matrix.job.abi }}-release.apk" "../laoluandesk-${{ env.VERSION }}-android-${{ matrix.job.abi }}.apk"
+          popd
+
+      - name: Upload Android Signed APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-android-${{ matrix.job.abi }}
+          path: laoluandesk-${{ env.VERSION }}-android-${{ matrix.job.abi }}.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release-tag != ''
+    needs: [build-macos, build-windows, build-arch, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ./release-artifacts
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ inputs.release-tag != '' && inputs.release-tag || github.ref_name }}
+          files: ./release-artifacts/*

@@ -1,0 +1,126 @@
+# laoluandesk 架构文档
+
+本文档描述 `laoluandesk` 的整体软件架构、纯无中心点对点（P2P）网络通信模型、跨平台采集与输入子系统，以及四端（macOS / Windows / Arch Linux / Android）的构建与打包设计。
+
+## 1. 总体分层架构
+
+```mermaid
+flowchart TD
+    UI["Flutter UI 层 (flutter/lib/)<br/>桌面端 desktop/ · 移动端 mobile/ · 公共模型 models/"]
+    Bridge["FFI 桥接层 (flutter_rust_bridge)<br/>LaoluandeskImpl ↔ src/flutter_ffi.rs"]
+    Core["Rust 核心引擎 (liblaoluandesk / src/)<br/>会话管理 · 直连服务端 · 节点发现 · 文件传输 · 加密认证"]
+    Net["无中心 P2P 网络层 (libs/hbb_common/)<br/>直连 TCP 28118 · 局域网/Tailscale 发现 UDP 28119 · libsodium E2E"]
+    Platform["平台适配与硬件抽象层<br/>scrap 屏幕采集 · enigo 输入注入 · clipboard 剪贴板 · 系统守护进程"]
+
+    UI <--> Bridge
+    Bridge <--> Core
+    Core <--> Net
+    Core <--> Platform
+```
+
+- **UI 与状态层（`flutter/`）**：
+  - 使用 Flutter 统一渲染桌面与移动端界面，通过 `flutter_rust_bridge` 生成的 `LaoluandeskImpl` 调用原生核心库。
+  - 各平台通过独立原生入口加载核心动态库：
+    - Linux：`flutter/linux/main.cc` -> `dlopen("liblaoluandesk.so")` -> `laoluandesk_core_main`
+    - Windows：`flutter/windows/runner/main.cpp` -> `LoadLibraryA("liblaoluandesk.dll")` -> `laoluandesk_core_main_args`
+    - macOS：`flutter/macos/Runner/MainFlutterWindow.swift` -> `laoluandesk_core_main()`（链接 `libliblaoluandesk.dylib`）
+    - Android：`flutter/android/app/src/main/kotlin/ffi.kt` -> `System.loadLibrary("laoluandesk")` -> `Java_ffi_FFI_*`
+- **Rust 核心层（`src/`、`libs/base/`、`libs/hbb_common/`）**：
+  - 负责所有网络协议、音视频流编解码、端到端密钥协商、密码校验、文件传输、终端 PTY 及后台常驻服务。
+
+## 2. 无中心节点 P2P 网络架构
+
+`laoluandesk` 移除了所有公网中心注册服务器（Rendezvous）、中继服务器（Relay）、外网 NAT 探测及外部更新服务，所有流量严格限制在局域网或 Tailscale 私有隧道内。
+
+### 2.1 端口分配
+
+| 端口 | 协议 | 职责 |
+| --- | --- | --- |
+| `28118` | TCP | `direct_server` 点对点直连服务端监听端口（默认启用，支持设置项 `direct-access-port` 覆盖） |
+| `28119` | UDP | 局域网广播 + Tailscale 单播节点发现（`PeerDiscovery` ping/pong）与实时在线状态探测 |
+
+### 2.2 被控端启动流程（`src/rendezvous_mediator.rs`）
+
+1. `RendezvousMediator::start_all()` 启动本地 `Server` 实例；
+2. 启动 `direct_server` 异步任务，在 `0.0.0.0:28118` / `[::]:28118` 监听入站直连 TCP 连接；监听成功后调用 `Config::set_direct_online(true)`，UI 状态栏显示绿色「就绪」；
+3. 启动 `lan::start_listening()`（IPv4 `0.0.0.0:28119` 及可选 IPv6 `[::]:28119`），响应来自局域网与 Tailscale 网段（`100.64.0.0/10`、`fc00::/7`、`fe80::/10`）的发现探测；
+4. 启动 1.5 秒后自动执行一次异步 `lan::discover_async()` 刷新本地发现列表。
+
+### 2.3 局域网与 Tailscale 双通道节点发现（`src/lan.rs`）
+
+```mermaid
+sequenceDiagram
+    participant D as 桌面端 (macOS/Win/Arch)
+    participant T as 本机 Tailscale CLI
+    participant L as 局域网节点 (UDP 28119)
+    participant M as Tailscale 远端/Android (UDP 28119)
+
+    D->>T: tailscale status --json
+    T-->>D: 返回在线节点 TailscaleIPs
+    D->>L: 广播 PeerDiscovery(ping, 含本机ID/主机名)
+    L-->>D: 回复 PeerDiscovery(pong)
+    D->>M: 单播 PeerDiscovery(ping, 含本机ID/主机名)
+    Note over M: 被动缓存桌面端 Tailscale IP 到 LanPeers
+    M-->>D: 回复 PeerDiscovery(pong)
+```
+
+- **局域网发现**：向各网卡发送 `255.255.255.255:28119` UDP 广播。
+- **Tailscale 发现**：
+  - 桌面端（Arch / macOS / Windows）自动检测并调用本机 `tailscale status --json`（Windows 下使用 `CREATE_NO_WINDOW` 避免弹窗），提取所有在线节点 IP 发起单播 UDP `ping`；
+  - 任何端同时对 `LanPeers` 缓存与最近访问直连 IP 列表发起单播 `ping`；
+  - 收到合法 Tailscale `ping` 的被控端（包括受沙盒限制无法直接调用 CLI 的 Android 端）会自动记录对端元数据到 `LanPeers`，实现移动端双向发现。
+
+### 2.4 主控端直连解析顺序（`src/client.rs`）
+
+当用户输入目标地址或点击节点卡片发起连接时，`Client::_start()` 按以下顺序纯点对点解析：
+
+1. **直接 IP（IPv4 / IPv6，可带 `:port`）**：直连 `check_port(peer, direct_port)`；
+2. **显式 `主机:端口`**：直连该地址；
+3. **节点 ID 或主机名匹配 `LanPeers`**：提取该节点缓存的局域网/Tailscale IP 列表依次直连；若纯数字 ID 未命中或旧 IP 失效，自动触发一次快速 `lan::discover_async()` 后重试；
+4. **裸主机名 / MagicDNS / mDNS（如 `cachyos-t3`、`mac.tailxxxx.ts.net`、`host.local`）**：拼接默认直连端口 `28118` 通过系统 DNS/MagicDNS 直连；
+5. 不再向任何公网服务器回退。
+
+### 2.5 卡片在线状态探测（`src/client.rs::peer_online`）
+
+主界面刷新「最近访问」「收藏」「发现」卡片在线绿点时，通过单播 UDP `PeerDiscovery(ping)` 并发探测目标节点 `28119` 端口，不产生 TCP 会话日志或连接弹窗。
+
+## 3. 平台适配架构
+
+### 3.1 Arch Linux（x86_64）
+- **显示采集**：支持 X11（XCB/SHM）、Wayland（xdg-desktop-portal + PipeWire）与锁屏/无人值守 DRM/KMS 采集（`libdrmtap.so.0` 安装于 `/usr/lib/laoluandesk/`）。
+- **输入控制**：X11 下使用 `xdotool`/XTest，Wayland 下通过 root systemd 服务（`laoluandesk.service`）创建 `uinput` 虚拟输入设备。
+- **桌面集成**：应用 ID `com.laoluandesk.app`，会话 D-Bus 名 `com.laoluandesk.app`，打包格式为标准 Arch `PKGBUILD`（`.pkg.tar.zst`）。
+
+### 3.2 macOS（Apple Silicon & Intel）
+- **Bundle 与权限**：Bundle ID `com.laoluandesk.app`，主程序 `laoluandesk.app`，支持 ScreenCaptureKit（arm64）与 CoreGraphics 采集、Accessibility 输入注入。
+- **系统服务**：`LaunchDaemon`（`com.laoluandesk.laoluandesk_service`）与 `LaunchAgent`（`com.laoluandesk.laoluandesk_server`）。
+
+### 3.3 Windows（x86_64）
+- **显示与服务**：支持 DXGI Desktop Duplication、Windows Service 后台托管、剪贴板虚拟通道与单文件自解压便携包（`libs/portable/`）。
+- **产物**：可执行文件 `laoluandesk.exe` 与核心库 `liblaoluandesk.dll`。
+
+### 3.4 Android（arm64-v8a / armeabi-v7a）
+- **包结构与 JNI 约束**：
+  - 应用包名与命名空间为 `com.laoluandesk.app`，Kotlin 业务类位于 `flutter/android/app/src/main/kotlin/com/laoluandesk/app/`；
+  - 所有 JNI `external fun` 统一声明在 `package ffi` 的 `ffi.FFI`（`flutter/android/app/src/main/kotlin/ffi.kt`）中，对应 Rust 导出 `Java_ffi_FFI_*`，加载 `liblaoluandesk.so`。
+- **受控与文件访问**：
+  - 屏幕共享使用 `MediaProjection`（VirtualDisplay 名 `laoluandeskVD`）；
+  - 远程触控使用 `AccessibilityService`（服务标签 `laoluandesk Touch`）；
+  - 文件传输使用 Android SAF 虚拟根目录 `/@laoluandesk/`；
+  - 发布版 APK 默认使用独立证书 `flutter/android/app/laoluandesk-release.jks` 签名。
+
+## 4. 模块与目录职责
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/rendezvous_mediator.rs` | 本地直连 TCP 服务端（`direct_server`）与生命周期管理 |
+| `src/lan.rs` | 局域网广播与 Tailscale 单播节点发现引擎 |
+| `src/client.rs` | 主控端会话连接、直连解析、P2P 在线探测与音视频解码循环 |
+| `src/server/` | 被控端屏幕采集、编码、输入转发、音频与终端服务 |
+| `src/flutter.rs` / `src/flutter_ffi.rs` | C 入口符号与 `flutter_rust_bridge` FFI 接口定义 |
+| `src/platform/` | Linux / macOS / Windows / Android 平台特定实现 |
+| `libs/hbb_common/` | Protobuf 协议、加密流、TCP/UDP 封装、配置与端口定义 |
+| `libs/base/` | 配置键常量、文件传输与跨平台辅助逻辑 |
+| `libs/scrap/` | 视频采集、硬件/软件编解码与 DRM 抓取动态加载 |
+| `flutter/lib/` | 桌面端与移动端 Flutter 界面及状态管理 |
+| `.github/workflows/build-all.yml` | 四端（macOS / Windows / Arch / Android）CI 构建工作流 |

@@ -1,0 +1,47 @@
+# arg 1:  the new package version
+#pre_install() {
+#}
+
+# arg 1:  the new package version
+post_install() {
+	# do something here
+	cp /usr/share/laoluandesk/files/laoluandesk.service /etc/systemd/system/laoluandesk.service
+	cp /usr/share/laoluandesk/files/laoluandesk.desktop /usr/share/applications/
+	cp /usr/share/laoluandesk/files/laoluandesk-link.desktop /usr/share/applications/
+	systemctl daemon-reload
+	systemctl enable laoluandesk
+	systemctl start laoluandesk
+	update-desktop-database
+}
+
+# arg 1:  the new package version
+# arg 2:  the old package version
+pre_upgrade() {
+    systemctl stop laoluandesk || true
+}
+
+# arg 1:  the new package version
+# arg 2:  the old package version
+post_upgrade() {
+	cp /usr/share/laoluandesk/files/laoluandesk.service /etc/systemd/system/laoluandesk.service
+	cp /usr/share/laoluandesk/files/laoluandesk.desktop /usr/share/applications/
+	cp /usr/share/laoluandesk/files/laoluandesk-link.desktop /usr/share/applications/
+	systemctl daemon-reload
+	systemctl enable laoluandesk
+	systemctl start laoluandesk
+	update-desktop-database
+}
+
+# arg 1:  the old package version
+pre_remove() {
+	systemctl stop laoluandesk || true
+	systemctl disable laoluandesk || true
+	rm /etc/systemd/system/laoluandesk.service || true
+}
+
+# arg 1:  the old package version
+post_remove() {
+	rm /usr/share/applications/laoluandesk.desktop || true
+	rm /usr/share/applications/laoluandesk-link.desktop || true
+	update-desktop-database
+}

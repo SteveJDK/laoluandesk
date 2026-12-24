@@ -1,0 +1,24 @@
+[Unit]
+Description=laoluandesk
+Requires=network.target
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/laoluandesk --service
+# kill --tray and --server both
+ExecStop=pkill -f "laoluandesk --"
+# below two lines do not work, have to use above one line
+#ExecStop=pkill -f "laoluandesk --tray"
+#ExecStop=pkill -f "laoluandesk --server"
+# The stop kills --server before it can end privacy mode. Not /usr/bin: deb removes it first.
+ExecStopPost=-/usr/share/laoluandesk/laoluandesk --repair-privacy-mode
+PIDFile=/run/laoluandesk.pid
+KillMode=mixed
+TimeoutStopSec=30
+User=root
+LimitNOFILE=100000
+Environment="PULSE_LATENCY_MSEC=60" "PIPEWIRE_LATENCY=1024/48000"
+
+[Install]
+WantedBy=multi-user.target

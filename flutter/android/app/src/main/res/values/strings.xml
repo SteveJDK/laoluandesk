@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">laoluandesk</string>
+    <string name="accessibility_service_description">Allow remote touch control during active laoluandesk screen sharing sessions.</string>
+    <string name="foreground_service_special_use_subtype">Maintains local peer-to-peer connection listener and foreground status notifications for laoluandesk.</string>
+</resources>

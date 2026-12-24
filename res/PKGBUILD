@@ -1,0 +1,41 @@
+pkgname=laoluandesk
+pkgver=1.5.5
+pkgrel=0
+epoch=
+pkgdesc="Serverless LAN and Tailscale P2P remote desktop"
+arch=('x86_64')
+url="https://github.com/SteveJDK/laoluandesk"
+license=('LicenseRef-MITNC-1.0')
+groups=()
+depends=('gtk3' 'xdotool' 'libxcb' 'libxfixes' 'alsa-lib' 'libva' 'libappindicator' 'gst-plugins-base' 'gst-plugin-pipewire' 'opus' 'libvpx' 'aom' 'libyuv' 'libsodium')
+makedepends=()
+checkdepends=()
+optdepends=('libdrm: DRM screen capture' 'libglvnd: DRM screen capture')
+provides=()
+conflicts=()
+replaces=()
+backup=()
+options=('!debug')
+install=pacman_install
+changelog=
+noextract=()
+md5sums=() #generate with 'makepkg -g'
+
+package() {
+  if [[ ${FLUTTER} ]]; then
+	  mkdir -p "${pkgdir}/usr/share/laoluandesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "${pkgdir}/usr/share/laoluandesk"
+	  so=$(find "${DRMTAP_PREBUILT_DIR:-${HBB}/third_party/libdrmtap/build-pkg}" -maxdepth 1 -type f -name 'libdrmtap.so.0.*' 2>/dev/null || true)
+	  if [[ -n "$so" ]]; then
+	    install -Dm 755 "$so" -t "${pkgdir}/usr/lib/laoluandesk"
+	    ln -s "$(basename "$so")" "${pkgdir}/usr/lib/laoluandesk/libdrmtap.so.0"
+	  fi
+  fi
+  mkdir -p "${pkgdir}/usr/bin"
+  pushd ${pkgdir} && ln -s /usr/share/laoluandesk/laoluandesk usr/bin/laoluandesk && popd
+  install -Dm 644 $HBB/res/laoluandesk.service -t "${pkgdir}/usr/share/laoluandesk/files"
+  install -Dm 644 $HBB/res/laoluandesk.desktop -t "${pkgdir}/usr/share/laoluandesk/files"
+  install -Dm 644 $HBB/res/laoluandesk-link.desktop -t "${pkgdir}/usr/share/laoluandesk/files"
+  install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/laoluandesk.png"
+  install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/laoluandesk.svg"
+  install -Dm 644 $HBB/LICENSE "${pkgdir}/usr/share/licenses/laoluandesk/LICENSE"
+}

@@ -1,0 +1,598 @@
+#[cfg(not(target_os = "ios"))]
+use hbb_common::whoami;
+use hbb_common::{
+    allow_err,
+    anyhow::bail,
+    config::Config,
+    config::{self, RENDEZVOUS_PORT},
+    log,
+    protobuf::Message as _,
+    rendezvous_proto::*,
+    tokio::{
+        self,
+        sync::mpsc::{channel, Receiver},
+        time::Instant,
+    },
+    ResultType,
+};
+
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket},
+    sync::Arc,
+};
+
+mod discovery;
+
+type Message = RendezvousMessage;
+
+#[cfg(not(target_os = "ios"))]
+pub(super) fn start_listening() -> ResultType<()> {
+    let port = get_broadcast_port();
+    if let Ok(v6_sock) = std::net::UdpSocket::bind(SocketAddr::from(([0u16; 8], port))) {
+        let _ = v6_sock.set_read_timeout(Some(std::time::Duration::from_millis(1000)));
+        std::thread::spawn(move || {
+            let _ = listen_loop(v6_sock);
+        });
+    }
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let socket = std::net::UdpSocket::bind(addr)?;
+    socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
+    log::info!("lan & tailscale discovery listener started on port {}", port);
+    listen_loop(socket)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
+    loop {
+        let mut buf = [0; 2048];
+        if let Ok((len, addr)) = socket.recv_from(&mut buf) {
+            if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
+                match msg_in.union {
+                    Some(rendezvous_message::Union::PeerDiscovery(p)) => {
+                        if p.cmd == "ping"
+                            && config::option2bool(
+                                "enable-lan-discovery",
+                                &Config::get_option("enable-lan-discovery"),
+                            )
+                            && is_local_ping(addr.ip(), default_net::get_interfaces)
+                        {
+                            let id = Config::get_id();
+                            if !p.id.is_empty() && p.id == id {
+                                continue;
+                            }
+                            record_incoming_tailscale_peer(addr.ip(), &p);
+                            let self_mac = get_ipaddr_by_peer(&addr)
+                                .map(|self_addr| get_mac(&self_addr))
+                                .unwrap_or_default();
+                            let mut msg_out = Message::new();
+                            let mut hostname = crate::whoami_hostname();
+                            if hostname == "localhost" {
+                                hostname = "unknown".to_owned();
+                            }
+                            let peer = PeerDiscovery {
+                                cmd: "pong".to_owned(),
+                                mac: self_mac,
+                                id,
+                                hostname,
+                                username: crate::platform::get_active_username(),
+                                platform: whoami::platform().to_string(),
+                                ..Default::default()
+                            };
+                            msg_out.set_peer_discovery(peer);
+                            socket.send_to(&msg_out.write_to_bytes()?, addr).ok();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn record_incoming_tailscale_peer(sender_ip: IpAddr, p: &PeerDiscovery) {
+    if !is_tailscale_ip(sender_ip) || !discovery::valid_peer(p) {
+        return;
+    }
+    let ip_str = sender_ip.to_string();
+    let mut peers = config::LanPeers::load().peers;
+    let already_known = peers
+        .iter()
+        .any(|existing| existing.id == p.id && existing.ip_mac.contains_key(&ip_str));
+    if already_known {
+        return;
+    }
+    let incoming = config::DiscoveryPeer {
+        id: p.id.clone(),
+        ip_mac: HashMap::from([(ip_str, p.mac.clone())]),
+        username: p.username.clone(),
+        hostname: p.hostname.clone(),
+        platform: p.platform.clone(),
+        online: true,
+    };
+    let previous = peers
+        .iter()
+        .position(|existing| existing.is_same_peer(&incoming) || existing.id == incoming.id)
+        .map(|idx| peers.remove(idx));
+    if let Some(merged) = discovery::merge(incoming, previous, peers.len()) {
+        peers.insert(0, merged);
+        config::LanPeers::store(&peers);
+        #[cfg(feature = "flutter")]
+        crate::flutter_ffi::main_load_lan_peers();
+    }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn is_local_ping(ip: IpAddr, interfaces: impl FnOnce() -> Vec<default_net::Interface>) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            if ip.is_private()
+                || ip.is_link_local()
+                || ip.is_loopback()
+                || matches!(ip.octets(), [100, 64..=127, ..])
+            {
+                return true;
+            }
+            // LANs can use public addresses (#4663). A missing netmask would match every sender.
+            interfaces()
+                .into_iter()
+                .flat_map(|iface| iface.ipv4)
+                .any(|net| {
+                    let mask = u32::from(net.netmask);
+                    mask != 0 && (u32::from(ip) & mask) == (u32::from(net.addr) & mask)
+                })
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || (seg0 & 0xfe00) == 0xfc00 // Unique Local (includes Tailscale fd7a:115c:a1e0::/48)
+                || (seg0 & 0xffc0) == 0xfe80 // Link-Local
+        }
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub async fn discover() -> ResultType<()> {
+    discover_async().await
+}
+
+pub async fn discover_async() -> ResultType<()> {
+    let sockets = create_broadcast_sockets();
+    let peers = config::LanPeers::load().peers;
+    send_query(&sockets, &peers)?;
+    let deadline = Instant::now() + discovery::SCAN_DURATION;
+    let rx = spawn_wait_responses(sockets, deadline);
+    handle_received_peers(rx, deadline, peers).await?;
+
+    log::info!("discover ping done");
+    Ok(())
+}
+
+pub fn send_wol(id: String) {
+    let interfaces = default_net::get_interfaces();
+    for peer in &config::LanPeers::load().peers {
+        if peer.id == id {
+            for (_, mac) in peer.ip_mac.iter() {
+                if let Ok(mac_addr) = mac.parse() {
+                    for interface in &interfaces {
+                        for ipv4 in &interface.ipv4 {
+                            // remove below mask check to avoid unexpected bug
+                            // if (u32::from(ipv4.addr) & u32::from(ipv4.netmask)) == (u32::from(peer_ip) & u32::from(ipv4.netmask))
+                            log::info!("Send wol to {mac_addr} of {}", ipv4.addr);
+                            allow_err!(wol::send_wol(mac_addr, None, Some(IpAddr::V4(ipv4.addr))));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn get_broadcast_port() -> u16 {
+    (RENDEZVOUS_PORT + 3) as _
+}
+
+#[cfg(not(target_os = "ios"))]
+fn get_mac(ip: &IpAddr) -> String {
+    get_mac_by_ip(ip).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn get_mac_by_ip(ip: &IpAddr) -> ResultType<String> {
+    for interface in default_net::get_interfaces() {
+        match ip {
+            IpAddr::V4(local_ipv4) => {
+                if interface.ipv4.iter().any(|x| x.addr == *local_ipv4) {
+                    if let Some(mac_addr) = interface.mac_addr {
+                        return Ok(mac_addr.address());
+                    }
+                }
+            }
+            IpAddr::V6(local_ipv6) => {
+                if interface.ipv6.iter().any(|x| x.addr == *local_ipv6) {
+                    if let Some(mac_addr) = interface.mac_addr {
+                        return Ok(mac_addr.address());
+                    }
+                }
+            }
+        }
+    }
+    bail!("No interface found for ip: {:?}", ip);
+}
+
+// Mainly from https://github.com/shellrow/default-net/blob/cf7ca24e7e6e8e566ed32346c9cfddab3f47e2d6/src/interface/shared.rs#L4
+fn get_ipaddr_by_peer<A: ToSocketAddrs>(peer: A) -> Option<IpAddr> {
+    let socket = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(_) => return None,
+    };
+
+    match socket.connect(peer) {
+        Ok(()) => (),
+        Err(_) => return None,
+    };
+
+    match socket.local_addr() {
+        Ok(addr) => return Some(addr.ip()),
+        Err(_) => return None,
+    };
+}
+
+#[derive(Default)]
+struct BroadcastSockets {
+    sockets: Vec<UdpSocket>,
+    local_macs: HashMap<IpAddr, String>,
+}
+
+fn create_broadcast_sockets() -> BroadcastSockets {
+    let mut broadcast = BroadcastSockets::default();
+    let mut ipv4s = Vec::new();
+    // TODO: maybe we should use a better way to get ipv4 addresses.
+    // But currently, it's ok to use `[Ipv4Addr::UNSPECIFIED]` for discovery.
+    // `default_net::get_interfaces()` causes undefined symbols error when `flutter build` on iOS simulator x86_64
+    #[cfg(not(any(target_os = "ios")))]
+    for interface in default_net::get_interfaces() {
+        for ipv4 in &interface.ipv4 {
+            ipv4s.push(ipv4.addr.clone());
+            if let Some(mac) = interface.mac_addr {
+                broadcast
+                    .local_macs
+                    .entry(IpAddr::V4(ipv4.addr))
+                    .or_insert_with(|| mac.address());
+            }
+        }
+    }
+    ipv4s.push(Ipv4Addr::UNSPECIFIED); // for robustness
+    for v4_addr in ipv4s {
+        // removing v4_addr.is_private() check, https://github.com/rustdesk/rustdesk/issues/4663
+        if let Ok(s) = UdpSocket::bind(SocketAddr::from((v4_addr, 0))) {
+            if s.set_broadcast(true).is_ok() {
+                broadcast.sockets.push(s);
+            }
+        }
+    }
+    if let Ok(v6_sock) = UdpSocket::bind(SocketAddr::from(([0u16; 8], 0))) {
+        broadcast.sockets.push(v6_sock);
+    }
+    broadcast
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn query_tailscale_peer_ips() -> Vec<IpAddr> {
+    use std::path::PathBuf;
+    let mut candidates = vec![PathBuf::from("tailscale")];
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
+        candidates.push(PathBuf::from("/usr/local/bin/tailscale"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        candidates.push(PathBuf::from("/usr").join("bin").join("tailscale"));
+        candidates.push(PathBuf::from("/usr/local/bin/tailscale"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push(PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe"));
+    }
+
+    for bin in candidates {
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(["status", "--json"]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let Ok(output) = cmd.output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+            continue;
+        };
+        let mut ips = Vec::new();
+        if let Some(peers) = val.get("Peer").and_then(|p| p.as_object()) {
+            for (_key, peer_obj) in peers {
+                let online = peer_obj
+                    .get("Online")
+                    .and_then(|o| o.as_bool())
+                    .unwrap_or(true);
+                if !online {
+                    continue;
+                }
+                if let Some(ts_ips) = peer_obj.get("TailscaleIPs").and_then(|a| a.as_array()) {
+                    for ip_val in ts_ips {
+                        if let Some(ip_str) = ip_val.as_str() {
+                            if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                                ips.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return ips;
+    }
+    Vec::new()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn query_tailscale_peer_ips() -> Vec<IpAddr> {
+    Vec::new()
+}
+
+fn collect_unicast_discovery_targets(cached: &[config::DiscoveryPeer]) -> Vec<IpAddr> {
+    let mut local_ips = std::collections::HashSet::new();
+    #[cfg(not(target_os = "ios"))]
+    for iface in default_net::get_interfaces() {
+        for v4 in iface.ipv4 {
+            local_ips.insert(IpAddr::V4(v4.addr));
+        }
+        for v6 in iface.ipv6 {
+            local_ips.insert(IpAddr::V6(v6.addr));
+        }
+    }
+
+    let mut targets = std::collections::HashSet::new();
+    for ip in query_tailscale_peer_ips() {
+        if !local_ips.contains(&ip) {
+            targets.insert(ip);
+        }
+    }
+    for peer in cached {
+        for ip_str in peer.ip_mac.keys() {
+            if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                if !local_ips.contains(&ip) {
+                    targets.insert(ip);
+                }
+            }
+        }
+    }
+    for (recent_id, _, _) in config::PeerConfig::peers(None) {
+        let host_part = recent_id
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_else(|| recent_id.split(':').next().unwrap_or(&recent_id));
+        if let Ok(ip) = host_part.parse::<IpAddr>() {
+            if !local_ips.contains(&ip) {
+                targets.insert(ip);
+            }
+        }
+    }
+    targets.into_iter().collect()
+}
+
+fn send_query(broadcast: &BroadcastSockets, cached: &[config::DiscoveryPeer]) -> ResultType<()> {
+    if broadcast.sockets.is_empty() {
+        bail!("Found no bindable discovery sockets");
+    }
+
+    let mut msg_out = Message::new();
+    let id = Config::get_id();
+    let mut hostname = crate::whoami_hostname();
+    if hostname == "localhost" {
+        hostname = "unknown".to_owned();
+    }
+    #[cfg(not(target_os = "ios"))]
+    let platform = whoami::platform().to_string();
+    #[cfg(target_os = "ios")]
+    let platform = "iOS".to_owned();
+    let peer = PeerDiscovery {
+        cmd: "ping".to_owned(),
+        id,
+        hostname,
+        username: crate::platform::get_active_username(),
+        platform,
+        ..Default::default()
+    };
+    msg_out.set_peer_discovery(peer);
+    let out = msg_out.write_to_bytes()?;
+    let port = get_broadcast_port();
+    let maddr = SocketAddr::from(([255, 255, 255, 255], port));
+    let mut unicast_v4: Option<&UdpSocket> = None;
+    let mut unicast_v6: Option<&UdpSocket> = None;
+    for socket in &broadcast.sockets {
+        if let Ok(local) = socket.local_addr() {
+            if local.is_ipv4() {
+                allow_err!(socket.send_to(&out, maddr));
+                if local.ip().is_unspecified() || unicast_v4.is_none() {
+                    unicast_v4 = Some(socket);
+                }
+            } else if local.is_ipv6() {
+                unicast_v6 = Some(socket);
+            }
+        }
+    }
+    for ip in collect_unicast_discovery_targets(cached) {
+        let dst = SocketAddr::new(ip, port);
+        match ip {
+            IpAddr::V4(_) => {
+                if let Some(sock) = unicast_v4 {
+                    let _ = sock.send_to(&out, dst);
+                }
+            }
+            IpAddr::V6(_) => {
+                if let Some(sock) = unicast_v6 {
+                    let _ = sock.send_to(&out, dst);
+                }
+            }
+        }
+    }
+    log::info!("discover ping sent (LAN broadcast + Tailscale unicast)");
+    Ok(())
+}
+
+fn wait_response(
+    socket: UdpSocket,
+    timeout: Option<std::time::Duration>,
+    scan: Arc<discovery::Scan>,
+) -> ResultType<()> {
+    let local_ip = socket
+        .local_addr()
+        .ok()
+        .map(|addr| addr.ip())
+        .filter(|ip| !ip.is_unspecified());
+
+    socket.set_read_timeout(timeout)?;
+    while scan.is_open() {
+        let mut buf = [0; 2048];
+        if let Some((len, addr)) = scan.accept(socket.recv_from(&mut buf))? {
+            if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
+                match msg_in.union {
+                    Some(rendezvous_message::Union::PeerDiscovery(p)) => {
+                        if p.cmd == "pong" {
+                            if !discovery::valid_peer(&p) {
+                                continue;
+                            }
+
+                            let local_mac = local_ip
+                                .or_else(|| get_ipaddr_by_peer(&addr))
+                                .and_then(|ip| scan.local_macs.get(&ip));
+                            if p.mac.is_empty() || local_mac != Some(&p.mac) {
+                                scan.submit(config::DiscoveryPeer {
+                                    id: p.id.clone(),
+                                    ip_mac: HashMap::from([(addr.ip().to_string(), p.mac.clone())]),
+                                    username: p.username.clone(),
+                                    hostname: p.hostname.clone(),
+                                    platform: p.platform.clone(),
+                                    online: true,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn spawn_wait_responses(
+    broadcast: BroadcastSockets,
+    deadline: Instant,
+) -> Receiver<config::DiscoveryPeer> {
+    let (tx, rx) = channel(discovery::MAX_PEERS);
+    let tx = Arc::new(discovery::Scan::new(deadline, tx, broadcast.local_macs));
+    for socket in broadcast.sockets {
+        let tx_clone = tx.clone();
+        std::thread::spawn(move || {
+            allow_err!(wait_response(
+                socket,
+                Some(std::time::Duration::from_millis(10)),
+                tx_clone
+            ));
+        });
+    }
+    rx
+}
+
+async fn handle_received_peers(
+    mut rx: Receiver<config::DiscoveryPeer>,
+    deadline: Instant,
+    cached: Vec<config::DiscoveryPeer>,
+) -> ResultType<()> {
+    let mut peers = cached;
+    peers.iter_mut().for_each(|peer| {
+        peer.online = false;
+    });
+
+    let incremental = discovery::incremental_saves(&peers);
+    let mut last_write_time: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => break,
+            data = rx.recv() => match data {
+                Some(peer) if Instant::now() < deadline => {
+                    let previous = peers.iter().position(|p| p.is_same_peer(&peer))
+                        .or_else(|| peers.iter().position(|p| p.id == peer.id))
+                        .map(|i| peers.remove(i));
+                    let Some(peer) = discovery::merge(peer, previous, peers.len()) else {
+                        continue;
+                    };
+                    peers.insert(0, peer);
+                    if incremental && last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true) {
+                        config::LanPeers::store(&peers);
+                        #[cfg(feature = "flutter")]
+                        crate::flutter_ffi::main_load_lan_peers();
+                        last_write_time = Some(Instant::now());
+                    }
+                }
+                _ => {
+                    break
+                }
+            }
+        }
+    }
+
+    config::LanPeers::store(&peers);
+    #[cfg(feature = "flutter")]
+    crate::flutter_ffi::main_load_lan_peers();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_ping;
+    use default_net::{ip::Ipv4Net, Interface};
+
+    #[test]
+    fn answers_only_local_pings() {
+        let interfaces = || {
+            let mut iface = Interface::dummy();
+            iface.ipv4.push(Ipv4Net::new([203, 0, 113, 10].into(), 24));
+            vec![iface]
+        };
+        assert!(!is_local_ping([198, 51, 100, 20].into(), interfaces));
+        for ip in [
+            [203, 0, 113, 20],
+            [10, 77, 2, 20],
+            [172, 16, 0, 1],
+            [192, 168, 0, 1],
+            [169, 254, 1, 2],
+            [100, 64, 0, 1],
+            [127, 0, 0, 1],
+        ] {
+            assert!(is_local_ping(ip.into(), interfaces), "{ip:?}");
+        }
+    }
+}

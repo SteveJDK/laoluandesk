@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=laoluandesk
+NoDisplay=true
+MimeType=x-scheme-handler/laoluandesk;
+TryExec=laoluandesk
+Exec=laoluandesk %u
+Icon=laoluandesk
+Terminal=false
+Type=Application
+StartupNotify=false
+StartupWMClass=laoluandesk
