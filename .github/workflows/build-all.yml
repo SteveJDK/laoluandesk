@@ -719,7 +719,6 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          appendedCacheKey: windows-x64
           appendedCacheKey: ios-arm64
 
       - name: Compile vcpkg & libsodium libraries for iOS (arm64-ios)
