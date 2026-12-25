@@ -1001,6 +1001,18 @@ pub(crate) fn get_direct_port() -> i32 {
 }
 
 #[inline]
+pub(crate) fn get_web_admin_port() -> i32 {
+    let mut port = Config::get_option("web-admin-port")
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(0);
+    if port <= 0 || port > 65535 {
+        port = config::DEFAULT_WEB_ADMIN_PORT;
+    }
+    port
+}
+
+#[inline]
 pub fn increase_port<T: std::string::ToString>(host: T, offset: i32) -> String {
     hbb_common::socket_client::increase_port(host, offset)
 }

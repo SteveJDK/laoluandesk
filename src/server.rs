@@ -79,6 +79,8 @@ pub mod portable_service;
 mod service;
 mod video_qos;
 pub mod video_service;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod web_admin;
 
 #[cfg(all(target_os = "windows", feature = "flutter"))]
 pub mod printer_service;

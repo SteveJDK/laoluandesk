@@ -819,6 +819,8 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let capture_origin = c.origin;
         let res = match c.frame(spf) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
@@ -867,6 +869,29 @@ fn run(vs: VideoService) -> ResultType<()> {
                         });
                         if restore_vram {
                             bail!("SWITCH");
+                        }
+                    }
+
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if vs.source == VideoSource::Monitor
+                        && super::web_admin::should_capture_web_desktop_frame(display_idx)
+                    {
+                        match &frame {
+                            scrap::Frame::PixelBuffer(f) => {
+                                super::web_admin::on_video_service_pixelbuf(
+                                    display_idx,
+                                    capture_origin,
+                                    f,
+                                );
+                            }
+                            scrap::Frame::Texture(_) => {
+                                if _raii.try_vram {
+                                    #[cfg(all(windows, feature = "vram"))]
+                                    VRamEncoder::set_not_use(sp.name(), true);
+                                    _raii.try_vram = false;
+                                    bail!("SWITCH");
+                                }
+                            }
                         }
                     }
 

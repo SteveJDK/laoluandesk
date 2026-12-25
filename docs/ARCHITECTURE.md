@@ -37,6 +37,7 @@ flowchart TD
 
 | 端口 | 协议 | 职责 |
 | --- | --- | --- |
+| `28117` | TCP | `web_admin_server` 被控端内置离线网页管理 / 网页终端 / Web VNC 服务端（**默认关闭**，支持 `allow-web-admin` 开关与 `web-admin-port` 自定义端口） |
 | `28118` | TCP | `direct_server` 点对点直连服务端监听端口（默认启用，支持设置项 `direct-access-port` 覆盖） |
 | `28119` | UDP | 局域网广播 + Tailscale 单播节点发现（`PeerDiscovery` ping/pong）与实时在线状态探测 |
 
@@ -44,8 +45,9 @@ flowchart TD
 
 1. `RendezvousMediator::start_all()` 启动本地 `Server` 实例；
 2. 启动 `direct_server` 异步任务，在 `0.0.0.0:28118` / `[::]:28118` 监听入站直连 TCP 连接；监听成功后调用 `Config::set_direct_online(true)`，UI 状态栏显示绿色「就绪」；
-3. 启动 `lan::start_listening()`（IPv4 `0.0.0.0:28119` 及可选 IPv6 `[::]:28119`），响应来自局域网与 Tailscale 网段（`100.64.0.0/10`、`fc00::/7`、`fe80::/10`）的发现探测；
-4. 启动 1.5 秒后自动执行一次异步 `lan::discover_async()` 刷新本地发现列表。
+3. 桌面被控端同步启动 `web_admin::web_admin_server` 响应式任务：默认处于休眠未监听状态（`allow-web-admin` 默认为关闭），当用户在设置中开启后即时绑定 `28117`（或自定义端口，自动校验避免与 `28118` 冲突），关闭时立即释放监听套接字并吊销全部 Web/WebSocket 会话；
+4. 启动 `lan::start_listening()`（IPv4 `0.0.0.0:28119` 及可选 IPv6 `[::]:28119`），响应来自局域网与 Tailscale 网段（`100.64.0.0/10`、`fc00::/7`、`fe80::/10`）的发现探测；
+5. 启动 1.5 秒后自动执行一次异步 `lan::discover_async()` 刷新本地发现列表。
 
 ### 2.3 局域网与 Tailscale 双通道节点发现（`src/lan.rs`）
 
@@ -84,6 +86,12 @@ sequenceDiagram
 ### 2.5 卡片在线状态探测（`src/client.rs::peer_online`）
 
 主界面刷新「最近访问」「收藏」「发现」卡片在线绿点时，通过单播 UDP `PeerDiscovery(ping)` 并发探测目标节点 `28119` 端口，不产生 TCP 会话日志或连接弹窗。
+
+### 2.6 内置离线网页管理、网页终端与 Web VNC 子系统（`src/server/web_admin.rs`）
+
+- **单端口 HTTP/1.1 + WebSocket 复用**：`web_admin.rs` 将完整离线单页前端（`src/server/web_admin_ui.html`）与品牌图标直接编译进二进制，无需任何外网或 CDN。同一端口（默认 `28117`）同时承载 REST 管理接口、`/api/ws/terminal`（PTY 终端）与 `/api/ws/desktop`（Web VNC 桌面）。
+- **零冲突屏幕采集分流**：Web VNC 会话作为标准 `ConnInner` 订阅 `Server` 的 `video_service`（复用 Wayland DRM/PipeWire、X11 SHM、Windows DXGI/GDI、macOS ScreenCaptureKit 单线程采集器，避免多实例指针竞争），在无 Web 桌面订阅者时仅做一次 `AtomicUsize` 检查（零开销），有订阅者时按需异步编码 JPEG 帧推送至浏览器 `<canvas>`。
+- **输入注入与权限对齐**：通过独立输入工作线程调用 `input_service::handle_mouse` 与 `handle_key`（完整兼容 Wayland `uinput` 坐标重映射、X11、Windows、macOS），并在服务端逐帧校验主机 `access-mode`（`view` / `full` / `custom`）、`enable-keyboard`、`enable-clipboard`、`enable-terminal`、`enable-file-transfer` 以及前端会话级「只读观看 / 交互控制」状态。
 
 ## 3. 平台适配架构
 

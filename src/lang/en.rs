@@ -305,5 +305,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
         ("ip_blacklist_tip", "Blocked IPs and CIDR subnets are denied even if whitelisted."),
+        ("Enable Web management interface", "Enable Web management interface (Console / Terminal / Web Desktop)"),
+        ("Web management port", "Web management port"),
+        ("Open Web Console", "Open Web Console"),
+        ("web_admin_tip", "Run an embedded offline Web console on the controlled host (off by default, default TCP port 28117) providing host management, Web terminal, and Web VNC desktop with the same authentication and anti-brute-force protection as native clients."),
+        ("web_admin_port_conflict_tip", "Web management port must be valid and cannot conflict with the direct IP access port."),
     ].iter().cloned().collect();
 }

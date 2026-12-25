@@ -118,6 +118,7 @@ pub const RS_PUB_KEY: &str = "";
 
 pub const RENDEZVOUS_PORT: i32 = 28116;
 pub const RELAY_PORT: i32 = 28117;
+pub const DEFAULT_WEB_ADMIN_PORT: i32 = 28117;
 pub const WS_RENDEZVOUS_PORT: i32 = 28118;
 pub const WS_RELAY_PORT: i32 = 28119;
 
@@ -3034,6 +3035,8 @@ pub mod keys {
     pub const OPTION_LANGUAGE: &str = "lang";
     pub const OPTION_ALLOW_NUMERNIC_ONE_TIME_PASSWORD: &str = "allow-numeric-one-time-password";
     pub const OPTION_DIRECT_SERVER: &str = "direct-server";
+    pub const OPTION_ALLOW_WEB_ADMIN: &str = "allow-web-admin";
+    pub const OPTION_WEB_ADMIN_PORT: &str = "web-admin-port";
     pub const OPTION_ALLOW_WEBSOCKET: &str = "allow-websocket";
     pub const OPTION_WEBSOCKET_PORT: &str = "websocket-port";
     pub const OPTION_TRACKPAD_SPEED: &str = "trackpad-speed";

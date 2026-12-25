@@ -1446,6 +1446,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       _OptionCheckBox(context, 'Deny LAN discovery', 'enable-lan-discovery',
           reverse: true, enabled: enabled),
       ...directIp(context),
+      ...webAdmin(context),
       ipList(kOptionIpBlacklist),
       ipList(kOptionWhitelist),
       ...autoDisconnect(context),
@@ -1542,6 +1543,99 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                         translate('Apply'),
                       ),
                     ))
+              ]),
+              enabled: enabled && !locked && !isOptFixed,
+            ),
+          );
+        }
+
+        return tmpWrapper();
+      }(),
+    ];
+  }
+
+  List<Widget> webAdmin(BuildContext context) {
+    TextEditingController controller = TextEditingController();
+    update(bool v) => setState(() {});
+    RxBool applyEnabled = false.obs;
+    return [
+      Tooltip(
+        message: translate('web_admin_tip'),
+        child: _OptionCheckBox(
+            context, 'Enable Web management interface', kOptionAllowWebAdmin,
+            update: update, enabled: !locked),
+      ),
+      () {
+        tmpWrapper() {
+          bool enabled = option2bool(kOptionAllowWebAdmin,
+              bind.mainGetOptionSync(key: kOptionAllowWebAdmin));
+          if (!enabled) applyEnabled.value = false;
+          final savedPort = bind.mainGetOptionSync(key: kOptionWebAdminPort);
+          controller.text = savedPort;
+          final isOptFixed = isOptionFixed(kOptionWebAdminPort);
+          final effectivePort =
+              savedPort.trim().isEmpty ? '28117' : savedPort.trim();
+          return Offstage(
+            offstage: !enabled,
+            child: _SubLabeledWidget(
+              context,
+              'Web management port',
+              Row(children: [
+                SizedBox(
+                  width: 95,
+                  child: TextField(
+                    controller: controller,
+                    enabled: enabled && !locked && !isOptFixed,
+                    onChanged: (_) => applyEnabled.value = true,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(
+                          r'^([0-9]|[1-9]\d|[1-9]\d{2}|[1-9]\d{3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$')),
+                    ],
+                    decoration: const InputDecoration(
+                      hintText: '28117',
+                      contentPadding:
+                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                    ),
+                  ).workaroundFreezeLinuxMint().marginOnly(right: 15),
+                ),
+                Obx(() => ElevatedButton(
+                      onPressed: applyEnabled.value &&
+                              enabled &&
+                              !locked &&
+                              !isOptFixed
+                          ? () async {
+                              final candidate = controller.text.trim();
+                              final targetPort =
+                                  candidate.isEmpty ? '28117' : candidate;
+                              final directRaw = bind.mainGetOptionSync(
+                                  key: kOptionDirectAccessPort);
+                              final directPort = directRaw.trim().isEmpty
+                                  ? '28118'
+                                  : directRaw.trim();
+                              if (targetPort == directPort ||
+                                  targetPort == '0') {
+                                showToast(
+                                    translate('web_admin_port_conflict_tip'));
+                                return;
+                              }
+                              applyEnabled.value = false;
+                              await bind.mainSetOption(
+                                  key: kOptionWebAdminPort, value: candidate);
+                              setState(() {});
+                            }
+                          : null,
+                      child: Text(
+                        translate('Apply'),
+                      ),
+                    )),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: enabled
+                      ? () => launchUrl(
+                          Uri.parse('http://127.0.0.1:$effectivePort'))
+                      : null,
+                  child: Text(translate('Open Web Console')),
+                ),
               ]),
               enabled: enabled && !locked && !isOptFixed,
             ),

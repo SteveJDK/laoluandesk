@@ -42,6 +42,11 @@ pub use libc;
 #[cfg(target_os = "linux")]
 pub mod sh;
 pub use base64;
+pub use httparse;
+pub use percent_encoding;
+pub use tokio_tungstenite;
+pub use tungstenite;
+pub use url;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use dlopen;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

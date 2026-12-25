@@ -844,5 +844,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP 黑名单"),
         ("ip_blacklist_tip", "黑名单中的 IP 和 CIDR 网段即使在白名单中也会被拒绝访问。"),
         ("Use IP blacklisting", "阻止黑名单上的 IP 访问"),
+        ("Enable Web management interface", "启用网页管理界面（Web 控制台 / 终端 / Web 桌面）"),
+        ("Web management port", "网页管理端口"),
+        ("Open Web Console", "打开网页控制台"),
+        ("web_admin_tip", "在被控主机开启内置离线网页控制台（默认关闭，默认端口 28117），无须安装客户端即可使用基本管理、网页终端与 Web VNC 桌面，共享客户端同等级认证与防猜密码保护。"),
+        ("web_admin_port_conflict_tip", "网页管理端口不能为 0 且不能与客户端直连端口相同。"),
     ].iter().cloned().collect();
 }

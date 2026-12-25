@@ -2766,50 +2766,7 @@ impl Connection<'_> {
     // match clears this state immediately, and the counter also resets whenever the
     // temporary password changes or is rotated.
     fn check_update_temporary_password(&self, temporary_password_success: bool) {
-        const MAX_CONSECUTIVE_FAILURES: i32 = 10;
-        #[derive(Default)]
-        struct State {
-            password: String,
-            failures: i32,
-        }
-        lazy_static::lazy_static! {
-            static ref TEMPORARY_PASSWORD_FAILURES: Mutex<State> =
-                Mutex::new(State::default());
-        }
-
-        if !password::temporary_enabled() {
-            return;
-        }
-
-        let mut state = TEMPORARY_PASSWORD_FAILURES.lock().unwrap();
-        let current_password = password::temporary_password();
-        if current_password.is_empty() {
-            return;
-        }
-        if state.password != current_password {
-            state.password = current_password;
-            state.failures = 0;
-        }
-
-        if temporary_password_success {
-            state.failures = 0;
-            return;
-        }
-        state.failures += 1;
-
-        if state.failures < MAX_CONSECUTIVE_FAILURES {
-            return;
-        }
-
-        password::update_temporary_password();
-        let new_password = password::temporary_password();
-        log::warn!(
-            "Temporary password rotated after too many consecutive wrong attempts: failures={}, ip={}",
-            state.failures,
-            self.ip,
-        );
-        state.password = new_password;
-        state.failures = 0;
+        check_update_temporary_password_for_ip(&self.ip, temporary_password_success);
     }
 
     fn validate_password(&mut self, allow_permanent_password: bool) -> bool {
@@ -4621,25 +4578,7 @@ impl Connection<'_> {
     // note: we specifically don't use hbb_common::is_ipv6_str to avoid divergence issues
     // between its regex and the system std::net::Ipv6Addr implementation.
     fn get_ipv6_prefixes(&self) -> Option<(String, String, String)> {
-        fn mask_u128(addr: u128, prefix: u8) -> u128 {
-            let mask = if prefix == 0 || prefix > 128 {
-                0
-            } else {
-                (!0u128) << (128 - prefix)
-            };
-            addr & mask
-        }
-        // eliminate zone-ids like "fe80::1%eth0"
-        let ip_only = self.ip.split('%').next().unwrap_or(&self.ip).trim();
-        let ip = Ipv6Addr::from_str(ip_only).ok()?;
-
-        let as_u128 = u128::from_be_bytes(ip.octets());
-
-        let p64 = Ipv6Addr::from(mask_u128(as_u128, 64).to_be_bytes()).to_string() + "/64";
-        let p56 = Ipv6Addr::from(mask_u128(as_u128, 56).to_be_bytes()).to_string() + "/56";
-        let p48 = Ipv6Addr::from(mask_u128(as_u128, 48).to_be_bytes()).to_string() + "/48";
-
-        Some((p64, p56, p48))
+        ipv6_prefixes_for_ip(&self.ip)
     }
 
     fn bump_failure_entry(mut cur: (i32, i32, i32), time: i32) -> (i32, i32, i32) {
@@ -7573,6 +7512,448 @@ fn ip_white_black_list_entries(option: &str) -> Vec<String> {
         .map(|x| x.trim().to_owned())
         .filter(|x| !x.is_empty())
         .collect()
+}
+
+pub(crate) fn ipv6_prefixes_for_ip(ip_str: &str) -> Option<(String, String, String)> {
+    fn mask_u128(addr: u128, prefix: u8) -> u128 {
+        let mask = if prefix == 0 || prefix > 128 {
+            0
+        } else {
+            (!0u128) << (128 - prefix)
+        };
+        addr & mask
+    }
+    let ip_only = ip_str.split('%').next().unwrap_or(ip_str).trim();
+    let ip = Ipv6Addr::from_str(ip_only).ok()?;
+    let as_u128 = u128::from_be_bytes(ip.octets());
+    let p64 = Ipv6Addr::from(mask_u128(as_u128, 64).to_be_bytes()).to_string() + "/64";
+    let p56 = Ipv6Addr::from(mask_u128(as_u128, 56).to_be_bytes()).to_string() + "/56";
+    let p48 = Ipv6Addr::from(mask_u128(as_u128, 48).to_be_bytes()).to_string() + "/48";
+    Some((p64, p56, p48))
+}
+
+pub(crate) fn check_update_temporary_password_for_ip(ip: &str, temporary_password_success: bool) {
+    const MAX_CONSECUTIVE_FAILURES: i32 = 10;
+    #[derive(Default)]
+    struct State {
+        password: String,
+        failures: i32,
+    }
+    lazy_static::lazy_static! {
+        static ref TEMPORARY_PASSWORD_FAILURES: Mutex<State> =
+            Mutex::new(State::default());
+    }
+
+    if !password::temporary_enabled() {
+        return;
+    }
+
+    let mut state = TEMPORARY_PASSWORD_FAILURES.lock().unwrap();
+    let current_password = password::temporary_password();
+    if current_password.is_empty() {
+        return;
+    }
+    if state.password != current_password {
+        state.password = current_password;
+        state.failures = 0;
+    }
+
+    if temporary_password_success {
+        state.failures = 0;
+        return;
+    }
+    state.failures += 1;
+
+    if state.failures < MAX_CONSECUTIVE_FAILURES {
+        return;
+    }
+
+    password::update_temporary_password();
+    let new_password = password::temporary_password();
+    log::warn!(
+        "Temporary password rotated after too many consecutive wrong attempts: failures={}, ip={}",
+        state.failures,
+        ip,
+    );
+    state.password = new_password;
+    state.failures = 0;
+}
+
+pub(crate) fn check_ip_access_for_peer(ip: IpAddr) -> Result<(), &'static str> {
+    let ip = match ip {
+        IpAddr::V6(v6) if !ip.is_loopback() => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                IpAddr::V4(v4)
+            } else {
+                IpAddr::V6(v6)
+            }
+        }
+        other => other,
+    };
+    let options = Config::get_options();
+    let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
+    if is_ip_blacklisted(ip, option(keys::OPTION_IP_BLACKLIST)) {
+        return Err("Your ip is blocked by the peer");
+    }
+    let whitelist = ip_white_black_list_entries(option("whitelist"));
+    if !whitelist.is_empty()
+        && !whitelist.iter().any(|x| x == "0.0.0.0")
+        && !whitelist.iter().any(|x| ip_rule_matches(x, ip))
+    {
+        return Err("Your ip is blocked by the peer");
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::is_server() && option("allow-only-conn-window-open") == "Y" {
+        if !crate::check_process("", !crate::platform::is_root()) {
+            return Err("The main window is not open");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_login_failure_for_ip_str(
+    ip_str: &str,
+    bucket: usize,
+) -> (((i32, i32, i32), i32), Result<(), String>) {
+    let time = (get_time() / 60_000) as i32;
+    if let Some((p64, p56, p48)) = ipv6_prefixes_for_ip(ip_str) {
+        for (prefix, prefix_num, thresh) in [(&p64, 64, 60), (&p56, 80, 56), (&p48, 48, 100)] {
+            let actual_num = if prefix.ends_with("/64") {
+                64
+            } else if prefix.ends_with("/56") {
+                56
+            } else {
+                48
+            };
+            let actual_thresh = match actual_num {
+                64 => 60,
+                56 => 80,
+                _ => 100,
+            };
+            let _ = (prefix_num, thresh);
+            let failure_prefix = LOGIN_FAILURES[bucket]
+                .lock()
+                .unwrap()
+                .get(prefix)
+                .copied()
+                .unwrap_or((0, 0, 0));
+            if failure_prefix.2 > actual_thresh {
+                return (
+                    (failure_prefix, time),
+                    Err(format!(
+                        "Too many wrong attempts for IPv6 prefix /{}",
+                        actual_num
+                    )),
+                );
+            }
+        }
+    }
+    let failure = LOGIN_FAILURES[bucket]
+        .lock()
+        .unwrap()
+        .get(ip_str)
+        .copied()
+        .unwrap_or((0, 0, 0));
+    if failure.2 > 30 {
+        ((failure, time), Err("Too many wrong attempts".to_owned()))
+    } else if time == failure.0 && failure.1 > 6 {
+        ((failure, time), Err("Please try 1 minute later".to_owned()))
+    } else {
+        ((failure, time), Ok(()))
+    }
+}
+
+pub(crate) fn update_login_failure_for_ip_str(
+    ip_str: &str,
+    (failure, time): ((i32, i32, i32), i32),
+    remove: bool,
+    bucket: usize,
+) {
+    let map_mutex = &LOGIN_FAILURES[bucket];
+    if remove {
+        if failure.0 != 0 {
+            if let Some((p64, p56, p48)) = ipv6_prefixes_for_ip(ip_str) {
+                let mut m = map_mutex.lock().unwrap();
+                m.remove(&p64);
+                m.remove(&p56);
+                m.remove(&p48);
+                m.remove(ip_str);
+            } else {
+                map_mutex.lock().unwrap().remove(ip_str);
+            }
+        }
+        return;
+    }
+    if let Some((p64, p56, p48)) = ipv6_prefixes_for_ip(ip_str) {
+        let mut m = map_mutex.lock().unwrap();
+        for key in [p64, p56, p48] {
+            let cur = m.get(&key).copied().unwrap_or((0, 0, 0));
+            m.insert(key, Connection::bump_failure_entry(cur, time));
+        }
+        let current_ip = m.get(ip_str).copied().unwrap_or((0, 0, 0));
+        m.insert(
+            ip_str.to_owned(),
+            Connection::bump_failure_entry(current_ip, time),
+        );
+    } else {
+        let mut m = map_mutex.lock().unwrap();
+        let current_ip = m.get(ip_str).copied().unwrap_or((0, 0, 0));
+        m.insert(
+            ip_str.to_owned(),
+            Connection::bump_failure_entry(current_ip, time),
+        );
+    }
+}
+
+pub(crate) fn verify_h1_challenge_response(h1: &[u8], challenge: &str, response: &[u8]) -> bool {
+    let mut hasher2 = Sha256::new();
+    hasher2.update(h1);
+    hasher2.update(challenge.as_bytes());
+    constant_time_eq(&hasher2.finalize()[..], response)
+}
+
+pub(crate) fn compute_plain_password_challenge_response(
+    password: &str,
+    salt: &str,
+    challenge: &str,
+) -> [u8; 32] {
+    let mut h1 = Sha256::new();
+    h1.update(password.as_bytes());
+    h1.update(salt.as_bytes());
+    let h1_bytes = h1.finalize();
+    let mut h2 = Sha256::new();
+    h2.update(&h1_bytes[..]);
+    h2.update(challenge.as_bytes());
+    let out = h2.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out[..]);
+    arr
+}
+
+fn verify_plain_with_challenge(
+    expected_password: &str,
+    salt: &str,
+    challenge: &str,
+    response: &[u8],
+) -> bool {
+    if expected_password.is_empty() {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(expected_password.as_bytes());
+    hasher.update(salt.as_bytes());
+    let h1_plain = hasher.finalize();
+    verify_h1_challenge_response(&h1_plain[..], challenge, response)
+}
+
+fn verify_storage_with_challenge(
+    storage: &str,
+    salt: &str,
+    challenge: &str,
+    response: &[u8],
+) -> bool {
+    if storage.is_empty() {
+        return false;
+    }
+    if let Some(h1) = decode_permanent_password_h1_from_storage(storage) {
+        return verify_h1_challenge_response(&h1[..], challenge, response);
+    }
+    verify_plain_with_challenge(storage, salt, challenge, response)
+}
+
+fn verify_preset_storage_with_challenge(
+    storage: &str,
+    preset_salt: &str,
+    effective_salt: &str,
+    challenge: &str,
+    response: &[u8],
+) -> bool {
+    if preset_salt.is_empty() {
+        return verify_plain_with_challenge(storage, effective_salt, challenge, response);
+    }
+    let Some(h1) = decode_preset_password_h1_from_storage(storage) else {
+        return false;
+    };
+    verify_h1_challenge_response(&h1[..], challenge, response)
+}
+
+pub(crate) fn host_password_login_allowed() -> Result<bool, &'static str> {
+    #[cfg(target_os = "windows")]
+    let is_logon = || {
+        crate::platform::is_prelogin()
+            || crate::platform::is_locked()
+            || crate::platform::is_logon_ui().unwrap_or(false)
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let is_logon = || crate::platform::is_prelogin() || crate::platform::is_locked();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let is_logon = || crate::platform::is_prelogin();
+
+    let allow_logon_screen_password =
+        crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y" && is_logon();
+    if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+        || (password::approve_mode() == ApproveMode::Both && !password::has_valid_password())
+    {
+        return Err(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS);
+    }
+    Ok(allow_logon_screen_password)
+}
+
+/// Verify a password challenge-response (`SHA256(SHA256(password || salt) || challenge)`) using
+/// the exact same verification rules, `LOGIN_FAILURES[0]` rate-limiter, and temporary password
+/// brute-force rotation as native P2P client connections.
+pub(crate) fn verify_password_challenge_for_ip(
+    ip: IpAddr,
+    salt: &str,
+    challenge: &str,
+    response: &[u8],
+) -> Result<&'static str, String> {
+    let allow_permanent_password =
+        host_password_login_allowed().map_err(|e| e.to_owned())?;
+    let ip_str = ip.to_string();
+    let (failure, res) = check_login_failure_for_ip_str(&ip_str, 0);
+    if let Err(err) = res {
+        return Err(err);
+    }
+    if response.len() != 32 {
+        update_login_failure_for_ip_str(&ip_str, failure, false, 0);
+        check_update_temporary_password_for_ip(&ip_str, false);
+        return Err(crate::client::LOGIN_MSG_PASSWORD_WRONG.to_owned());
+    }
+
+    let mut matched_kind: Option<&'static str> = None;
+    if password::temporary_enabled() {
+        let temp_pw = password::temporary_password();
+        if verify_plain_with_challenge(&temp_pw, salt, challenge, response) {
+            check_update_temporary_password_for_ip(&ip_str, true);
+            matched_kind = Some("temporary");
+        }
+    }
+    if matched_kind.is_none() && (password::permanent_enabled() || allow_permanent_password) {
+        let (local_storage, local_salt) = Config::get_local_permanent_password_storage_and_salt();
+        if !local_storage.is_empty() {
+            if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
+                && verify_storage_with_challenge(&local_storage, salt, challenge, response)
+            {
+                matched_kind = Some("permanent");
+            }
+        } else {
+            let (hard, preset_salt) = Config::get_preset_password_storage_and_salt();
+            if preset_permanent_password_storage_is_usable_for_auth(&hard, &preset_salt)
+                && verify_preset_storage_with_challenge(
+                    &hard,
+                    &preset_salt,
+                    salt,
+                    challenge,
+                    response,
+                )
+            {
+                matched_kind = Some("permanent");
+            }
+        }
+    }
+
+    if let Some(kind) = matched_kind {
+        update_login_failure_for_ip_str(&ip_str, failure, true, 0);
+        Ok(kind)
+    } else {
+        update_login_failure_for_ip_str(&ip_str, failure, false, 0);
+        check_update_temporary_password_for_ip(&ip_str, false);
+        Err(crate::client::LOGIN_MSG_PASSWORD_WRONG.to_owned())
+    }
+}
+
+pub(crate) fn verify_2fa_code_for_ip(ip: IpAddr, code: &str) -> Result<(), String> {
+    let ip_str = ip.to_string();
+    let (failure, res) = check_login_failure_for_ip_str(&ip_str, 1);
+    if let Err(err) = res {
+        return Err(err);
+    }
+    let Some(totp) = crate::auth_2fa::get_2fa(None) else {
+        return Ok(());
+    };
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("2FA code required".to_owned());
+    }
+    if totp.check_current(trimmed).unwrap_or(false) {
+        update_login_failure_for_ip_str(&ip_str, failure, true, 1);
+        Ok(())
+    } else {
+        update_login_failure_for_ip_str(&ip_str, failure, false, 1);
+        Err(crate::client::LOGIN_MSG_2FA_WRONG.to_owned())
+    }
+}
+
+#[derive(Clone, Debug, serde_derive::Serialize)]
+pub(crate) struct ActiveNativeSessionInfo {
+    pub conn_id: i32,
+    pub conn_type: String,
+    pub peer_id: String,
+    pub peer_name: String,
+}
+
+pub(crate) fn list_active_native_sessions() -> Vec<ActiveNativeSessionInfo> {
+    AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| ActiveNativeSessionInfo {
+            conn_id: c.conn_id,
+            conn_type: c.conn_type.as_str().to_owned(),
+            peer_id: c.session_key.peer_id.clone(),
+            peer_name: c.session_key.name.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn close_active_native_session(conn_id: i32) -> bool {
+    let conns = AUTHED_CONNS.lock().unwrap();
+    if let Some(conn) = conns.iter().find(|c| c.conn_id == conn_id) {
+        let _ = conn.sender.send(ipc::Data::Close);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) async fn resolve_web_terminal_user_token(
+) -> Result<Option<crate::terminal_service::UserToken>, &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut token = None;
+        if let Some(err) = linux_terminal::fill_token(&mut token).await {
+            return Err(err);
+        }
+        return Ok(token.and_then(|t| t.to_terminal_service_token()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if crate::platform::is_prelogin() {
+            return Err("No active console user logged on, please connect and logon first.");
+        }
+        if crate::platform::is_installed() {
+            let session_id = crate::platform::get_current_session_id(true);
+            if session_id == 0xFFFFFFFF {
+                return Err("Failed to get current session id.");
+            }
+            let token = crate::platform::get_user_token(session_id, true);
+            if !token.is_null() {
+                let raw = match crate::platform::ensure_primary_token(token) {
+                    Ok(t) => t as usize,
+                    Err(_) => token as usize,
+                };
+                return Ok(Some(crate::terminal_service::UserToken::new(raw)));
+            }
+            return Err("Failed to get user token.");
+        }
+        return Ok(None);
+    }
 }
 
 #[cfg(test)]

@@ -337,6 +337,13 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             direct_server(server_cloned).await;
         });
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let server_web = server.clone();
+            tokio::spawn(async move {
+                crate::server::web_admin::web_admin_server(server_web).await;
+            });
+        }
         #[cfg(not(target_os = "ios"))]
         {
             super::lan::set_server_active(true);

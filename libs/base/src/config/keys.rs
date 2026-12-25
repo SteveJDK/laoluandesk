@@ -58,6 +58,8 @@ pub const OPTION_ALLOW_SCOPE_VIOLATION_ALARM: &str = "allow-scope-violation-alar
 pub const OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-modification";
 pub const OPTION_ENABLE_LAN_DISCOVERY: &str = "enable-lan-discovery";
 pub const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
+pub const OPTION_ALLOW_WEB_ADMIN: &str = "allow-web-admin";
+pub const OPTION_WEB_ADMIN_PORT: &str = "web-admin-port";
 pub const OPTION_WHITELIST: &str = "whitelist";
 pub const OPTION_IP_BLACKLIST: &str = "ip-blacklist";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
@@ -319,6 +321,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ENABLE_LAN_DISCOVERY,
     OPTION_DIRECT_SERVER,
     OPTION_DIRECT_ACCESS_PORT,
+    OPTION_ALLOW_WEB_ADMIN,
+    OPTION_WEB_ADMIN_PORT,
     OPTION_WHITELIST,
     OPTION_IP_BLACKLIST,
     OPTION_ID_WHITELIST,
