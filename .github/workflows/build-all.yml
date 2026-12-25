@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: "1.5.11"
+  VERSION: "1.5.12"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
   CARGO_NDK_VERSION: "3.1.2"
@@ -731,6 +731,84 @@ jobs:
           pattern: laoluandesk-*
           path: ./release-artifacts
           merge-multiple: true
+
+      - name: Generate SHA-256 auto-update manifest (laoluandesk-update.json)
+        env:
+          RELEASE_TAG: ${{ needs.check-gate.outputs.release_tag }}
+          APP_VERSION: ${{ env.VERSION }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, hashlib, json, os, re, urllib.request
+
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["APP_VERSION"]
+          repo = os.environ.get("GITHUB_REPOSITORY", "SteveJDK/laoluandesk")
+          prefix = f"https://github.com/{repo}/releases/download/{tag}/"
+
+          existing_by_key = {}
+          try:
+              req = urllib.request.Request(
+                  f"{prefix}laoluandesk-update.json",
+                  headers={"User-Agent": "laoluandesk-ci"},
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  prev = json.loads(resp.read().decode())
+                  if prev.get("release_id") == tag:
+                      for item in prev.get("artifacts", []):
+                          existing_by_key[(item["platform"], item["arch"], item["format"])] = item
+          except Exception:
+              pass
+
+          def classify(fname: str):
+              if fname == f"laoluandesk-{version}-windows-x86_64.exe":
+                  return ("windows", "x86_64", "exe")
+              if fname == f"laoluandesk-{version}-macos-aarch64.dmg":
+                  return ("macos", "aarch64", "dmg")
+              if fname == f"laoluandesk-{version}-macos-x86_64.dmg":
+                  return ("macos", "x86_64", "dmg")
+              if re.fullmatch(rf"laoluandesk-{re.escape(version)}-[0-9]+-x86_64\.pkg\.tar\.zst", fname):
+                  return ("linux", "x86_64", "pkg.tar.zst")
+              if fname == f"laoluandesk-{version}-android-arm64-v8a.apk":
+                  return ("android", "arm64-v8a", "apk")
+              if fname == f"laoluandesk-{version}-android-armeabi-v7a.apk":
+                  return ("android", "armeabi-v7a", "apk")
+              if fname == f"laoluandesk-{version}-ios-arm64-unsigned.ipa":
+                  return ("ios", "arm64", "ipa")
+              return None
+
+          for path in sorted(glob.glob("./release-artifacts/laoluandesk-*")):
+              fname = os.path.basename(path)
+              kind = classify(fname)
+              if not kind:
+                  continue
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              existing_by_key[kind] = {
+                  "platform": kind[0],
+                  "arch": kind[1],
+                  "format": kind[2],
+                  "file_name": fname,
+                  "url": f"{prefix}{fname}",
+                  "size": os.path.getsize(path),
+                  "sha256": h.hexdigest(),
+              }
+
+          manifest = {
+              "schema_version": 1,
+              "app": "laoluandesk",
+              "repo": repo,
+              "version": version,
+              "release_id": tag,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "artifacts": sorted(existing_by_key.values(), key=lambda x: (x["platform"], x["arch"], x["format"])),
+          }
+          out_path = "./release-artifacts/laoluandesk-update.json"
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print("Generated", out_path, "with", len(manifest["artifacts"]), "artifacts")
+          PY
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2

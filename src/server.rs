@@ -685,6 +685,10 @@ pub async fn start_server(is_server: bool, no_server: bool) {
             }
         }
         crate::common::set_server_running(true);
+        #[cfg(windows)]
+        if crate::is_server() && !crate::is_custom_client() {
+            crate::updater::start_auto_update();
+        }
         if !cfg!(windows) || crate::is_server() {
             std::thread::spawn(move || {
                 if let Err(err) = crate::ipc::start("") {

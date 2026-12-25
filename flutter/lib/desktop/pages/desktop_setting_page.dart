@@ -520,8 +520,6 @@ class _GeneralState extends State<_General> {
   Widget other() {
     final incomingOnly = bind.isIncomingOnly();
     final outgoingOnly = bind.isOutgoingOnly();
-    final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
-    (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
     final children = <Widget>[
       if (!isWeb && isWindows && !incomingOnly)
         _OptionCheckBox(
@@ -600,16 +598,21 @@ class _GeneralState extends State<_General> {
       if (!isWeb && !bind.isCustomClient())
         _OptionCheckBox(
           context,
-          'Check for software update on startup',
-          kOptionEnableCheckUpdate,
-          isServer: false,
-        ),
-      if (showAutoUpdate)
-        _OptionCheckBox(
-          context,
           'Auto update',
           kOptionAllowAutoUpdate,
           isServer: true,
+          update: (bool v) {
+            if (v) {
+              bind.mainGetSoftwareUpdateUrl();
+            }
+          },
+          trailing: TextButton(
+            onPressed: () {
+              showToast(translate('Checking for updates...'));
+              bind.mainSetCommon(key: 'check-update-now', value: '1');
+            },
+            child: Text(translate('Check for updates')),
+          ),
         ),
       if (isWindows && !outgoingOnly)
         _OptionCheckBox(

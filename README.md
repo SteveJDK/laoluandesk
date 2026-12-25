@@ -14,8 +14,9 @@
 
 `laoluandesk` 是一款基于 Rust 核心与 Flutter 界面构建的跨平台远程桌面软件，专为**纯局域网（LAN）**与 **Tailscale 私有组网**环境设计：
 
-- **零中心节点**：不依赖任何公网中继服务器、ID 注册服务器或外部 API，无版本更新轮询与外部遥测。
+- **零中心节点**：不依赖任何公网中继服务器、ID 注册服务器或外部商业 API，无任何外部遥测。
 - **五端全覆盖**：原生支持 **macOS（Apple Silicon / Intel）**、**Windows（x86_64）**、**Arch Linux（x86_64 `.pkg.tar.zst`）**、**Android（arm64-v8a / armeabi-v7a）** 与 **iOS / iPadOS（arm64 无签名 `unsigned.ipa` 主控端）**。
+- **GitHub Release 自动更新**：内置直连本仓库 [GitHub Releases](https://github.com/SteveJDK/laoluandesk/releases) 的自动更新机制（可在「设置 -> 自动更新」开关，**默认开启**）：桌面端（Windows / macOS / Arch Linux）在空闲无连接时后台静默校验 SHA-256 并自动升级（亦可点一键「更新」立即升级）；Android 端后台自动预下载并校验对应架构 APK，点一下「立即安装」即可调起系统安装器完成升级。
 - **原生体验**：桌面端与移动端提供完整的远程控制、文件传输、剪贴板同步、音视频硬件编解码、多显示器切换与终端会话能力。
 
 ## 核心特性

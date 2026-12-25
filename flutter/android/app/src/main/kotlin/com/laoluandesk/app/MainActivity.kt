@@ -29,9 +29,11 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -75,6 +77,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPicker: PendingPicker? = null
     private val documentPicker by lazy { DocumentPicker(this) }
+    private var pendingInstallApkFile: File? = null
 
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
@@ -102,12 +105,37 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        val pendingApk = pendingInstallApkFile
+        if (pendingApk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingInstallApkFile = null
+            launchApkInstallerIntent(pendingApk)
+        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
                 "on_state_changed",
                 mapOf("name" to "input", "value" to inputPer.toString())
             )
+        }
+    }
+
+    private fun launchApkInstallerIntent(stagedApk: File): Boolean {
+        return try {
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "${applicationContext.packageName}.fileprovider",
+                stagedApk
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            true
+        } catch (e: Exception) {
+            Log.e(logTag, "Failed to launch APK installer: ${e.message}", e)
+            false
         }
     }
 
@@ -403,6 +431,60 @@ class MainActivity : FlutterActivity() {
                 "try_sync_clipboard" -> {
                     rdClipboardManager?.syncClipboard(true)
                     result.success(true)
+                }
+                "install_apk" -> {
+                    val rawPath = when (val args = call.arguments) {
+                        is String -> args
+                        is Map<*, *> -> args["path"] as? String
+                        else -> null
+                    }
+                    if (rawPath.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    thread {
+                        try {
+                            val src = File(rawPath).canonicalFile
+                            val appDataRoot = applicationInfo.dataDir?.let { File(it).canonicalFile }
+                            if (!src.isFile || !src.name.endsWith(".apk") ||
+                                (appDataRoot != null && !src.path.startsWith(appDataRoot.path + File.separator))) {
+                                Log.e(logTag, "Refusing to install APK outside app data dir: ${src.path}")
+                                runOnUiThread { result.success(false) }
+                                return@thread
+                            }
+                            val updatesCacheDir = File(cacheDir, "updates").apply { mkdirs() }
+                            updatesCacheDir.listFiles()?.forEach { f ->
+                                if (f.name != src.name) runCatching { f.delete() }
+                            }
+                            val staged = File(updatesCacheDir, src.name)
+                            if (src.canonicalPath != staged.canonicalPath) {
+                                FileInputStream(src).use { input ->
+                                    FileOutputStream(staged).use { output ->
+                                        input.copyTo(output)
+                                    }
+                                }
+                            }
+                            runOnUiThread {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                    !packageManager.canRequestPackageInstalls()) {
+                                    pendingInstallApkFile = staged
+                                    val permIntent = Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:$packageName")
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    startActivity(permIntent)
+                                    result.success(true)
+                                } else {
+                                    result.success(launchApkInstallerIntent(staged))
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.e(logTag, "install_apk failed: ${e.message}", e)
+                            runOnUiThread { result.success(false) }
+                        }
+                    }
                 }
                 GET_START_ON_BOOT_OPT -> {
                     val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)

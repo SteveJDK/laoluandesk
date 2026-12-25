@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
@@ -50,6 +51,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   // https://github.com/flutter/flutter/issues/157244
   Iterable<Peer> _autocompleteOpts = [];
+  String _mobileUpdateState = 'idle';
+  String _mobileUpdateVersion = '';
+  String _mobileUpdatePath = '';
+  bool _pendingInstallAfterDownload = false;
+  bool _updateBannerDismissed = false;
+  static const _mobileUpdateEventKey = 'mobile_update_status';
 
   _ConnectionPageState() {
     if (!isWeb) _uniLinksSubscription = listenUniLinks();
@@ -64,16 +71,50 @@ class _ConnectionPageState extends State<ConnectionPage> {
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
-    if (_idController.text.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
+    platformFFI.registerEventHandler(
+        _mobileUpdateEventKey, 'connection_page_mobile_update', (evt) async {
+      final st = (evt['state'] as String?) ?? 'idle';
+      final ver = (evt['version'] as String?) ?? '';
+      final path = (evt['path'] as String?) ?? '';
+      if (!mounted) return;
+      setState(() {
+        _mobileUpdateState = st;
+        if (ver.isNotEmpty) _mobileUpdateVersion = ver;
+        if (path.isNotEmpty) _mobileUpdatePath = path;
+      });
+      if (_pendingInstallAfterDownload &&
+          isAndroid &&
+          st == 'ready' &&
+          path.isNotEmpty) {
+        _pendingInstallAfterDownload = false;
+        await gFFI.invokeMethod('install_apk', path);
+      } else if (_pendingInstallAfterDownload && st == 'error') {
+        _pendingInstallAfterDownload = false;
+        final err = (evt['error'] as String?) ?? '';
+        if (err.isNotEmpty) showToast('${translate('Error')}: $err');
+      }
+    }, replace: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_idController.text.isEmpty) {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        if (mounted && lastRemoteId != _idController.id) {
           setState(() {
             _idController.id = lastRemoteId;
           });
         }
-      });
-    }
+      }
+      final raw = await bind.mainGetCommon(key: 'mobile-update-status');
+      if (mounted && raw.isNotEmpty) {
+        try {
+          final parsed = jsonDecode(raw) as Map<String, dynamic>;
+          setState(() {
+            _mobileUpdateState = (parsed['state'] as String?) ?? 'idle';
+            _mobileUpdateVersion = (parsed['version'] as String?) ?? '';
+            _mobileUpdatePath = (parsed['path'] as String?) ?? '';
+          });
+        } catch (_) {}
+      }
+    });
     Get.put<TextEditingController>(_idEditingController);
   }
 
@@ -84,6 +125,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       slivers: [
         SliverList(
             delegate: SliverChildListDelegate([
+          Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
           _buildRemoteIDTextField(),
         ])),
         SliverFillRemaining(
@@ -116,7 +158,100 @@ class _ConnectionPageState extends State<ConnectionPage> {
   }
 
   Widget _buildUpdateUI(String updateUrl) {
-    return const SizedBox.shrink();
+    if (_updateBannerDismissed ||
+        (updateUrl.isEmpty &&
+            _mobileUpdateState != 'downloading' &&
+            _mobileUpdateState != 'ready')) {
+      return const SizedBox.shrink();
+    }
+    final ver = _mobileUpdateVersion.isNotEmpty
+        ? _mobileUpdateVersion
+        : bind.mainGetNewVersion();
+    final isDownloading = isAndroid && _mobileUpdateState == 'downloading';
+    final isReady =
+        isAndroid && _mobileUpdateState == 'ready' && _mobileUpdatePath.isNotEmpty;
+    final String subtitle = isReady
+        ? '${translate('Update ready to install')} (v$ver)'
+        : isDownloading
+            ? '${translate('Auto downloading update...')} (v$ver)'
+            : '${translate('New version available')}: v$ver';
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Container(
+        constraints: kMobilePageConstraints,
+        margin: const EdgeInsets.only(top: 6, bottom: 2, left: 2, right: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: Theme.of(context).cardColor,
+          borderRadius: const BorderRadius.all(Radius.circular(13)),
+          border: Border.all(
+            color: MyTheme.accent.withOpacity(0.45),
+            width: 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isReady ? Icons.system_update : Icons.new_releases_outlined,
+                  color: MyTheme.accent,
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    subtitle,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (!isDownloading)
+                  ElevatedButton(
+                    onPressed: () async {
+                      if (isAndroid) {
+                        if (isReady) {
+                          final ok = await gFFI.invokeMethod(
+                              'install_apk', _mobileUpdatePath);
+                          if (ok != true && updateUrl.isNotEmpty) {
+                            await launchUrl(Uri.parse(updateUrl),
+                                mode: LaunchMode.externalApplication);
+                          }
+                        } else if (updateUrl.isNotEmpty) {
+                          _pendingInstallAfterDownload = true;
+                          await bind.mainSetCommon(
+                              key: 'trigger-android-auto-download',
+                              value: updateUrl);
+                        }
+                      } else if (updateUrl.isNotEmpty) {
+                        await launchUrl(Uri.parse(updateUrl),
+                            mode: LaunchMode.externalApplication);
+                      }
+                    },
+                    child: Text(
+                        translate(isAndroid ? (isReady ? 'Install now' : 'Update') : 'Download')),
+                  ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () {
+                    setState(() {
+                      _updateBannerDismissed = true;
+                    });
+                  },
+                ),
+              ],
+            ),
+            if (isDownloading)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: LinearProgressIndicator(minHeight: 4),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// UI for the remote ID TextField.
@@ -335,6 +470,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
 
   @override
   void dispose() {
+    platformFFI.unregisterEventHandler(
+        _mobileUpdateEventKey, 'connection_page_mobile_update');
     _uniLinksSubscription?.cancel();
     _idController.dispose();
     _idFocusNode.removeListener(onFocusChanged);

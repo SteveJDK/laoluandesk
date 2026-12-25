@@ -13,7 +13,8 @@ A serverless, peer-to-peer remote desktop application built with Rust and Flutte
 
 ## Highlights
 
-- **Zero Central Servers**: No public rendezvous servers, relay servers, account login, chat popups, telemetry, or external update checks.
+- **Zero Central Servers**: No public rendezvous servers, relay servers, account login, chat popups, or telemetry.
+- **GitHub Release Auto-Update**: Monitors [SteveJDK/laoluandesk Releases](https://github.com/SteveJDK/laoluandesk/releases) (`Auto update` toggle in Settings, **ON by default**) with SHA-256 verification — silent idle background updates & one-click GUI updates on Windows, macOS, and Arch Linux, plus background APK pre-download & one-tap native installation on Android.
 - **Direct P2P Out of the Box**: Direct IP listener (`direct-server`) is enabled by default on **TCP `28118`**.
 - **LAN + Tailscale Auto-Discovery**: Uses **UDP `28119`** for LAN broadcast discovery and automatic Tailscale peer unicast announcements/discovery (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), plus P2P online status probing.
 - **Direct Addressing**: Connect by LAN IP, Tailscale IPv4/IPv6, Tailscale MagicDNS hostname, `host:port`, or discovered/recent/favorite peer cards.

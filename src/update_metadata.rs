@@ -89,11 +89,10 @@ pub(crate) struct UpdateMetadataRequirements<'a> {
     pub artifact: UpdateArtifactQuery<'a>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct VerifiedUpdateArtifact {
     pub version: String,
     pub url: String,
-    #[cfg(target_os = "macos")]
     pub file_name: String,
     pub size: u64,
     pub sha256: String,
@@ -138,7 +137,6 @@ fn verify_update_metadata_with_options(
     Ok(VerifiedUpdateArtifact {
         version: metadata.version.clone(),
         url: artifact.url.clone(),
-        #[cfg(target_os = "macos")]
         file_name: artifact.file_name.clone(),
         size: artifact.size,
         sha256: artifact.sha256.clone(),

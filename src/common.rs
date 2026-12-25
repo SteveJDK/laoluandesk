@@ -1047,8 +1047,46 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
     }
 }
 
+pub const GITHUB_REPO_OWNER: &str = "SteveJDK";
+pub const GITHUB_REPO_NAME: &str = "laoluandesk";
+pub const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://github.com/SteveJDK/laoluandesk/releases/latest";
+
 pub fn check_software_update() {
-    // Pure P2P mode: external software update polling is disabled.
+    if !Config::get_bool_option(base::config::keys::OPTION_ALLOW_AUTO_UPDATE) {
+        return;
+    }
+    check_software_update_with_mode(false);
+}
+
+pub fn check_software_update_force() {
+    check_software_update_with_mode(true);
+}
+
+fn check_software_update_with_mode(manual: bool) {
+    crate::updater::ensure_mobile_auto_update_loop();
+    std::thread::spawn(move || {
+        if let Err(err) = do_check_software_update_inner(manual) {
+            log::warn!("Software update check failed: {err}");
+            if manual {
+                #[cfg(feature = "flutter")]
+                {
+                    let m = HashMap::from([
+                        ("name", "check_software_update_finish".to_owned()),
+                        ("url", String::new()),
+                        ("manual", "true".to_owned()),
+                        ("error", err.to_string()),
+                    ]);
+                    if let Ok(data) = serde_json::to_string(&m) {
+                        let _ = crate::flutter::push_global_event(
+                            crate::flutter::APP_TYPE_MAIN,
+                            data,
+                        );
+                    }
+                }
+            }
+        }
+    });
 }
 
 pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
@@ -1081,10 +1119,10 @@ pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String>
     };
     let segments = segments.collect::<Vec<_>>();
     let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
+        [GITHUB_REPO_OWNER, GITHUB_REPO_NAME, "releases", "tag", release_id] => *release_id,
+        [GITHUB_REPO_OWNER, GITHUB_REPO_NAME, "releases", "tag", release_id, ""] => *release_id,
         _ => bail!(
-            "Update URL is not a RustDesk release tag URL: {}",
+            "Update URL is not a laoluandesk GitHub release tag URL: {}",
             update_url
         ),
     };
@@ -1134,49 +1172,89 @@ fn clear_software_update_url() {
     *update_url = String::new();
 }
 
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
+fn process_resolved_release_url(response_url: String, manual: bool) -> ResultType<()> {
+    let normalized = response_url.trim_end_matches('/').to_owned();
+    let release_id = release_id_from_update_url(&normalized)?;
     let latest_release_version = display_version_from_release_id(&release_id)?;
 
     if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = normalized.clone();
         #[cfg(feature = "flutter")]
         {
             let mut m = HashMap::new();
             m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
+            m.insert("url", normalized.as_str());
+            m.insert("version", latest_release_version.as_str());
+            if manual {
+                m.insert("manual", "true");
+            }
             if let Ok(data) = serde_json::to_string(&m) {
                 let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
             }
         }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+        #[cfg(target_os = "android")]
+        if manual || Config::get_bool_option(base::config::keys::OPTION_ALLOW_AUTO_UPDATE) {
+            crate::updater::trigger_android_auto_download(normalized);
+        }
     } else {
         clear_software_update_url();
+        #[cfg(feature = "flutter")]
+        if manual {
+            let mut m = HashMap::new();
+            m.insert("name", "check_software_update_finish");
+            m.insert("url", "");
+            m.insert("version", crate::VERSION);
+            m.insert("manual", "true");
+            if let Ok(data) = serde_json::to_string(&m) {
+                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+            }
+        }
     }
     Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    do_check_software_update_inner(false)
+}
+
+async fn send_release_head_or_get(
+    c: &reqwest::Client,
+    u: &str,
+) -> std::result::Result<reqwest::Response, reqwest::Error> {
+    match c
+        .head(u)
+        .header("User-Agent", "laoluandesk-updater")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => Ok(resp),
+        _ => {
+            c.get(u)
+                .header("User-Agent", "laoluandesk-updater")
+                .send()
+                .await
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+async fn do_check_software_update_inner(manual: bool) -> hbb_common::ResultType<()> {
+    let url = GITHUB_LATEST_RELEASE_URL.to_owned();
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
+
+    let latest_release_response: ResultType<_> = match send_release_head_or_get(&client, &url).await
     {
         Ok(resp) => Ok((tls_type, resp)),
         Err(err) => {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
+                match send_release_head_or_get(&client, &url).await {
                     Ok(resp) => Ok((tls_type, resp)),
                     Err(err) => Err(err.into()),
                 }
@@ -1185,21 +1263,22 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
             }
         }
     };
-    let response_bytes = match latest_release_response {
+
+    let resolved_url = match latest_release_response {
         Ok((used_tls_type, response)) => {
             upsert_tls_cache(tls_url, used_tls_type, false);
             let status = response.status();
             if !status.is_success() {
                 Err(anyhow!(
-                    "Software update check failed with HTTP status: {status}"
+                    "GitHub release update check failed with HTTP status: {status}"
                 ))
             } else {
-                response.bytes().await.map_err(|err| err.into())
+                Ok(response.url().as_str().to_owned())
             }
         }
         Err(err) => Err(err),
     };
-    let result = response_bytes.and_then(process_software_update_check_response);
+    let result = resolved_url.and_then(|u| process_resolved_release_url(u, manual));
     if result.is_err() {
         clear_software_update_url();
     }
@@ -3122,32 +3201,36 @@ mod tests {
 
     #[test]
     fn parses_stable_rustdesk_release_url() {
-        let update_url = "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6";
+        let update_url = "https://github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11";
 
-        assert_eq!(release_id_from_update_url(update_url).unwrap(), "v1.4.6");
-        assert_eq!(display_version_from_release_id("v1.4.6").unwrap(), "1.4.6");
+        assert_eq!(release_id_from_update_url(update_url).unwrap(), "v1.5.11");
+        assert_eq!(
+            display_version_from_release_id("v1.5.11").unwrap(),
+            "1.5.11"
+        );
         assert_eq!(
             release_id_from_update_url(&format!("{update_url}/")).unwrap(),
-            "v1.4.6"
+            "v1.5.11"
         );
     }
 
     #[test]
     fn rejects_untrusted_release_urls_and_unstable_versions() {
         for update_url in [
-            "http://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:8443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://user@github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://example.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/other/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/other/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/rustdesk/releases/download/v1.4.6/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6?x=1",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6#asset",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6/extra",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1%2F4%2F6",
-            "https://github.com/rustdesk/rustdesk/releases/tag/%2e%2e",
+            "http://github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11",
+            "https://github.com:8443/SteveJDK/laoluandesk/releases/tag/v1.5.11",
+            "https://github.com:443/SteveJDK/laoluandesk/releases/tag/v1.5.11",
+            "https://user@github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11",
+            "https://example.com/SteveJDK/laoluandesk/releases/tag/v1.5.11",
+            "https://github.com/other/laoluandesk/releases/tag/v1.5.11",
+            "https://github.com/SteveJDK/other/releases/tag/v1.5.11",
+            "https://github.com/rustdesk/rustdesk/releases/tag/v1.5.11",
+            "https://github.com/SteveJDK/laoluandesk/releases/download/v1.5.11/laoluandesk.exe",
+            "https://github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11?x=1",
+            "https://github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11#asset",
+            "https://github.com/SteveJDK/laoluandesk/releases/tag/v1.5.11/extra",
+            "https://github.com/SteveJDK/laoluandesk/releases/tag/v1%2F5%2F11",
+            "https://github.com/SteveJDK/laoluandesk/releases/tag/%2e%2e",
         ] {
             assert!(release_id_from_update_url(update_url).is_err());
         }

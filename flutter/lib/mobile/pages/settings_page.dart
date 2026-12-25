@@ -110,6 +110,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _isUsingPublicServer = false;
   var _allowAskForNoteAtEndOfConnection = false;
   var _preventSleepWhileConnected = true;
+  var _allowAutoUpdate = true;
 
   _SettingsState() {
     _enableAbr = option2bool(
@@ -156,6 +157,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
     _showTerminalExtraKeys =
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
+    _allowAutoUpdate = mainGetBoolOptionSync(kOptionAllowAutoUpdate);
   }
 
   @override
@@ -758,6 +760,36 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 setState(() {
                   _showTerminalExtraKeys = newValue;
                 });
+              },
+            ),
+          if (!bind.isCustomClient())
+            SettingsTile.switchTile(
+              leading: const Icon(Icons.autorenew),
+              title: Text(translate('Auto update')),
+              initialValue: _allowAutoUpdate,
+              onToggle: isOptionFixed(kOptionAllowAutoUpdate)
+                  ? null
+                  : (bool v) async {
+                      await mainSetBoolOption(kOptionAllowAutoUpdate, v);
+                      final newValue =
+                          await mainGetBoolOption(kOptionAllowAutoUpdate);
+                      if (newValue) {
+                        bind.mainGetSoftwareUpdateUrl();
+                      }
+                      if (mounted) {
+                        setState(() {
+                          _allowAutoUpdate = newValue;
+                        });
+                      }
+                    },
+            ),
+          if (!bind.isCustomClient())
+            SettingsTile(
+              leading: const Icon(Icons.system_update_alt),
+              title: Text(translate('Check for updates')),
+              onPressed: (context) async {
+                showToast(translate('Checking for updates...'));
+                await bind.mainSetCommon(key: 'check-update-now', value: '1');
               },
             ),
         ]),

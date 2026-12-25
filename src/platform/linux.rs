@@ -1466,6 +1466,7 @@ pub fn start_os_service() {
     std::thread::spawn(|| {
         allow_err!(crate::ipc::start(crate::POSTFIX_SERVICE));
     });
+    crate::updater::start_auto_update_linux();
 
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();

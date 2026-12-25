@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "laoluandesk-portable-packer"
-version = "1.5.11"
+version = "1.5.12"
 dependencies = [
  "brotli",
  "dirs",

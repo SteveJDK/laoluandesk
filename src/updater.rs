@@ -13,32 +13,220 @@ use download::ensure_verified_update_artifact;
 pub(crate) use download::remove_update_file;
 use hbb_common::{bail, config, log, ResultType};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, Once},
+    time::Duration,
+};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{channel, Receiver, Sender},
-        Mutex,
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
+#[cfg(target_os = "android")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::{
     fd::AsRawFd,
     unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 
-#[cfg(target_os = "macos")]
-struct MacUpdateLock {
+/// Initial wait after startup before the first background update check (25 seconds).
+pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(25);
+
+/// Default periodic interval between background GitHub Release checks (30 minutes).
+pub const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// Legacy constant retained for compatibility.
+#[allow(dead_code)]
+pub const DUR_ONE_DAY: Duration = Duration::from_secs(60 * 60 * 24);
+
+/// Minimum interval between consecutive automatic background checks (60 seconds).
+pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Retry interval when an update check fails or a remote session is active (15 minutes).
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Default)]
+struct MobileUpdateStatus {
+    state: String,
+    version: String,
+    url: String,
+    path: String,
+    error: String,
+}
+
+lazy_static::lazy_static! {
+    static ref MOBILE_UPDATE_STATUS: Mutex<MobileUpdateStatus> = Mutex::new(MobileUpdateStatus {
+        state: "idle".to_owned(),
+        ..Default::default()
+    });
+}
+
+static MOBILE_LOOP_STARTED: Once = Once::new();
+#[cfg(target_os = "android")]
+static ANDROID_DOWNLOAD_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn ensure_mobile_auto_update_loop() {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        MOBILE_LOOP_STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("mobile-auto-update".into())
+                .spawn(|| loop {
+                    std::thread::sleep(AUTO_CHECK_INTERVAL);
+                    if config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE) {
+                        if let Err(err) = do_check_software_update() {
+                            log::debug!("Periodic mobile update check failed: {err}");
+                        }
+                    }
+                });
+        });
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = &MOBILE_LOOP_STARTED;
+    }
+}
+
+pub fn get_mobile_update_status_json() -> String {
+    let st = MOBILE_UPDATE_STATUS.lock().unwrap().clone();
+    let current_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();
+    let state = if st.state == "idle" && !current_url.is_empty() {
+        "available"
+    } else {
+        st.state.as_str()
+    };
+    let version = if !st.version.is_empty() {
+        st.version
+    } else {
+        crate::ui_interface::get_new_version()
+    };
+    let url = if !st.url.is_empty() {
+        st.url
+    } else {
+        current_url
+    };
+    serde_json::json!({
+        "state": state,
+        "version": version,
+        "url": url,
+        "path": st.path,
+        "error": st.error,
+    })
+    .to_string()
+}
+
+#[cfg(target_os = "android")]
+fn push_mobile_update_event(st: &MobileUpdateStatus) {
+    #[cfg(feature = "flutter")]
+    {
+        let payload = serde_json::json!({
+            "name": "mobile_update_status",
+            "state": st.state,
+            "version": st.version,
+            "url": st.url,
+            "path": st.path,
+            "error": st.error,
+        });
+        let _ = crate::flutter::push_global_event(
+            crate::flutter::APP_TYPE_MAIN,
+            payload.to_string(),
+        );
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn trigger_android_auto_download(release_url: String) {
+    {
+        let st = MOBILE_UPDATE_STATUS.lock().unwrap();
+        if st.state == "ready" && st.url == release_url && Path::new(&st.path).is_file() {
+            push_mobile_update_event(&st);
+            return;
+        }
+    }
+    if ANDROID_DOWNLOAD_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let res = (|| -> ResultType<(String, PathBuf)> {
+            let query = current_update_artifact_query(false);
+            let artifact =
+                verified_update_artifact_for_release_page_url(&release_url, query)?;
+            {
+                let mut st = MOBILE_UPDATE_STATUS.lock().unwrap();
+                st.state = "downloading".to_owned();
+                st.version = artifact.version.clone();
+                st.url = release_url.clone();
+                st.error.clear();
+                push_mobile_update_event(&st);
+            }
+            let Some(file_path) = get_update_download_file_from_url(&artifact.url) else {
+                bail!("Invalid Android APK download URL: {}", artifact.url);
+            };
+            if let Some(parent) = file_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                // Clean older pre-downloaded APKs to avoid wasting device storage
+                if let Ok(entries) = std::fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p != file_path
+                            && p.extension().and_then(|e| e.to_str()) == Some("apk")
+                        {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+            }
+            ensure_verified_update_artifact(
+                &artifact.url,
+                &file_path,
+                artifact.size,
+                &artifact.sha256,
+            )?;
+            Ok((artifact.version, file_path))
+        })();
+
+        match res {
+            Ok((version, file_path)) => {
+                let mut st = MOBILE_UPDATE_STATUS.lock().unwrap();
+                st.state = "ready".to_owned();
+                st.version = version;
+                st.url = release_url;
+                st.path = file_path.to_string_lossy().to_string();
+                st.error.clear();
+                log::info!("Android update APK downloaded and SHA-256 verified: {}", st.path);
+                push_mobile_update_event(&st);
+            }
+            Err(err) => {
+                log::warn!("Android background APK pre-download failed: {err}");
+                let mut st = MOBILE_UPDATE_STATUS.lock().unwrap();
+                st.state = "error".to_owned();
+                st.url = release_url;
+                st.error = err.to_string();
+                push_mobile_update_event(&st);
+            }
+        }
+        ANDROID_DOWNLOAD_IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct RootUpdateLock {
     _file: std::fs::File,
 }
 
-#[cfg(target_os = "macos")]
-fn acquire_mac_update_lock() -> ResultType<MacUpdateLock> {
-    let path = std::path::PathBuf::from("/var/run/rustdesk-update.lock");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn acquire_root_update_lock(lock_path: &str) -> ResultType<RootUpdateLock> {
+    let path = PathBuf::from(lock_path);
     let handle = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -51,9 +239,6 @@ fn acquire_mac_update_lock() -> ResultType<MacUpdateLock> {
     }
     handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
 
-    // Keep the descriptor open through update preparation and detached-script
-    // launch. O_CLOEXEC means this lock does not cover the detached bundle
-    // swap; flock is released when this guard is dropped or the process exits.
     let lock_result = unsafe {
         hbb_common::libc::flock(
             handle.as_raw_fd(),
@@ -67,52 +252,50 @@ fn acquire_mac_update_lock() -> ResultType<MacUpdateLock> {
         }
         return Err(err.into());
     }
-    Ok(MacUpdateLock { _file: handle })
+    Ok(RootUpdateLock { _file: handle })
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 enum UpdateMsg {
     CheckUpdate,
     Exit,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
-    static ref TX_MSG : Mutex<Sender<UpdateMsg>> = Mutex::new(start_auto_update_check());
+    static ref TX_MSG: Mutex<Sender<UpdateMsg>> = Mutex::new(start_auto_update_check());
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static CONTROLLING_SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Initial wait after startup before the first update check (30 seconds).
-pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(30);
-
-/// One full day — default interval between update checks.
-pub const DUR_ONE_DAY: Duration = Duration::from_secs(60 * 60 * 24);
-
-/// Minimum interval between consecutive update checks (10 minutes).
-pub const MIN_INTERVAL: Duration = Duration::from_secs(60 * 10);
-
-/// Retry interval when an update check fails or a session is active (30 minutes).
-pub const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 30);
-
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(dead_code)]
 pub fn start_auto_update() {
-    // Disabled in pure LAN / Tailscale P2P mode.
+    drop(TX_MSG.lock().unwrap());
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(dead_code)]
 pub fn manually_check_update() -> ResultType<()> {
+    let sender = TX_MSG.lock().unwrap();
+    sender.send(UpdateMsg::CheckUpdate)?;
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(dead_code)]
 pub fn stop_auto_update() {
     let sender = TX_MSG.lock().unwrap();
     sender.send(UpdateMsg::Exit).unwrap_or_default();
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[inline]
 /// Returns true when there are no active incoming or outgoing connections.
 /// Used to avoid updating while a remote session is in progress.
@@ -121,12 +304,15 @@ pub fn has_no_active_conns() -> bool {
     conns.is_empty() && has_no_controlling_conns()
 }
 
-#[cfg(any(not(target_os = "windows"), feature = "flutter"))]
+#[cfg(all(
+    not(any(target_os = "android", target_os = "ios")),
+    any(not(target_os = "windows"), feature = "flutter")
+))]
 fn has_no_controlling_conns() -> bool {
     CONTROLLING_SESSION_COUNT.load(Ordering::SeqCst) == 0
 }
 
-#[cfg(not(any(not(target_os = "windows"), feature = "flutter")))]
+#[cfg(all(target_os = "windows", not(feature = "flutter")))]
 fn has_no_controlling_conns() -> bool {
     let app_exe = format!("{}.exe", crate::get_app_name().to_lowercase());
     for arg in [
@@ -144,39 +330,44 @@ fn has_no_controlling_conns() -> bool {
     true
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_auto_update_check() -> Sender<UpdateMsg> {
     let (tx, rx) = channel();
-    std::thread::spawn(move || start_auto_update_check_(rx));
-    return tx;
+    let _ = std::thread::Builder::new()
+        .name("auto-update-check".into())
+        .spawn(move || start_auto_update_check_(rx));
+    tx
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     std::thread::sleep(INITIAL_CHECK_DELAY);
-    if let Err(e) = check_update(false) {
-        log::error!("Error checking for updates: {}", e);
+    if has_no_active_conns() {
+        if let Err(e) = check_update(false) {
+            log::warn!("Initial background update check failed: {}", e);
+        }
     }
 
     let mut last_check_time = Instant::now();
-    let mut check_interval = DUR_ONE_DAY;
+    let mut check_interval = AUTO_CHECK_INTERVAL;
     loop {
         let recv_res = rx_msg.recv_timeout(check_interval);
         match &recv_res {
             Ok(UpdateMsg::CheckUpdate) | Err(_) => {
-                if last_check_time.elapsed() < MIN_INTERVAL {
-                    // log::debug!("Update check skipped due to minimum interval.");
+                let manual = matches!(recv_res, Ok(UpdateMsg::CheckUpdate));
+                if !manual && last_check_time.elapsed() < MIN_INTERVAL {
                     continue;
                 }
-                // Don't check update if there are alive connections.
                 if !has_no_active_conns() {
                     check_interval = RETRY_INTERVAL;
                     continue;
                 }
-                if let Err(e) = check_update(matches!(recv_res, Ok(UpdateMsg::CheckUpdate))) {
-                    log::error!("Error checking for updates: {}", e);
+                if let Err(e) = check_update(manual) {
+                    log::warn!("Background update check failed: {}", e);
                     check_interval = RETRY_INTERVAL;
                 } else {
                     last_check_time = Instant::now();
-                    check_interval = DUR_ONE_DAY;
+                    check_interval = AUTO_CHECK_INTERVAL;
                 }
             }
             Ok(UpdateMsg::Exit) => break,
@@ -184,10 +375,10 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn check_update(manually: bool) -> ResultType<()> {
-    // On macOS, auto-update is handled by check_update_as_root() in the service process.
-    // The shared check_update() path is only used for manual update checks from the GUI.
-    #[cfg(target_os = "macos")]
+    // On macOS and Linux, silent background auto-update runs in the root service daemon.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !manually {
         return Ok(());
     }
@@ -218,15 +409,10 @@ fn check_update(manually: bool) -> ResultType<()> {
         let download_url = artifact.url.as_str();
         #[cfg(target_os = "windows")]
         let version = artifact.version.as_str();
-        #[cfg(target_os = "windows")]
-        log::debug!("New version available: {}", &version);
         let Some(file_path) = get_update_download_file_from_url(download_url) else {
             bail!("Failed to get the file path from the URL: {}", download_url);
         };
         ensure_verified_update_artifact(download_url, &file_path, artifact.size, &artifact.sha256)?;
-        // We have checked if the `conns` is empty before, but we need to check again.
-        // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
-        // before the download, but not empty after the download.
         if has_no_active_conns() {
             #[cfg(target_os = "windows")]
             update_new_version(update_msi, version, &file_path, &artifact.sha256);
@@ -240,6 +426,10 @@ fn check_update(manually: bool) -> ResultType<()> {
                     &artifact.sha256,
                     Some(artifact.size),
                 )?;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                install_linux_update_from_gui(&file_path, &artifact.sha256, artifact.size)?;
             }
         }
     }
@@ -276,7 +466,7 @@ fn verified_update_path(
 
 #[cfg(target_os = "windows")]
 fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expected_sha256: &str) {
-    log::debug!(
+    log::info!(
         "New version is downloaded, update begin, update msi: {update_msi}, version: {version}, file: {:?}",
         file_path.to_str()
     );
@@ -290,18 +480,9 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                 };
                 let result = crate::platform::update_me_msi(&update_path, expected_sha256, true);
                 update_file.cleanup();
-                match result {
-                    Ok(_) => {
-                        log::debug!("New version \"{}\" updated.", version);
-                    }
-                    Err(e) => {
-                        log::error!(
-                            "Failed to install the new msi version  \"{}\": {}",
-                            version,
-                            e
-                        );
-                        remove_update_file(file_path);
-                    }
+                if let Err(e) = result {
+                    log::error!("Failed to install the new msi version \"{}\": {}", version, e);
+                    remove_update_file(file_path);
                 }
             } else {
                 let Some((update_file, update_path)) =
@@ -325,7 +506,6 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                     }
                     Some(custom_client_staging_dir)
                 } else {
-                    // Clean up any residual staging directory from previous custom client
                     let staging_dir = crate::platform::get_custom_client_staging_dir();
                     hbb_common::allow_err!(crate::platform::remove_custom_client_staging_dir(
                         &staging_dir
@@ -341,7 +521,6 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                             log::error!("Failed to update to the new version: {}", version);
                             false
                         } else {
-                            log::debug!("New version \"{}\" is launched.", version);
                             unsafe {
                                 winapi::um::handleapi::CloseHandle(h);
                             }
@@ -370,22 +549,9 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
             );
             remove_update_file(file_path);
         }
-    } else {
-        // unreachable!()
-        log::error!(
-            "Failed to convert the file path to string: {}",
-            file_path.display()
-        );
     }
 }
 
-/// Queries all active connections (remote, file-transfer, port-forward, camera, terminal)
-/// from every logged-in user's --server process via IPC.
-/// The root service cannot read connection state directly since connections
-/// live in user --server processes. Handles fast user switching by querying
-/// all GUI users, including the login-window server at UID 0. Falls back to
-/// false (assumes sessions active) on any IPC error to avoid updating during
-/// an unknown session state.
 #[cfg(target_os = "macos")]
 pub fn has_no_active_conns_ipc() -> bool {
     let result = match hbb_common::tokio::runtime::Runtime::new() {
@@ -409,7 +575,6 @@ pub fn has_no_active_conns_ipc() -> bool {
 #[cfg(target_os = "macos")]
 async fn query_no_active_conns_ipc() -> ResultType<bool> {
     const IPC_TIMEOUT_MS: u64 = 1_000;
-    // An empty GUI user set maps to UID 0 so LoginWindow must also confirm it is idle.
     let uids = crate::platform::get_logged_in_uids();
     for uid in uids {
         let mut conn = crate::ipc::connect_for_uid(IPC_TIMEOUT_MS, uid, "")
@@ -434,14 +599,10 @@ async fn query_no_active_conns_ipc() -> ResultType<bool> {
 #[cfg(target_os = "macos")]
 fn wait_for_failed_update_retry() {
     const FAILURE_MARKER: &str = "/var/root/.rustdeskupdate_failed";
-    let marker = std::path::Path::new(FAILURE_MARKER);
+    let marker = Path::new(FAILURE_MARKER);
     if !marker.exists() {
         return;
     }
-
-    // The updater script records failure immediately before launchd restarts
-    // the old daemon. Preserve the retry deadline across that restart instead
-    // of consuming the marker and retrying the same broken release in 30 sec.
     let remaining = std::fs::metadata(marker)
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -453,48 +614,51 @@ fn wait_for_failed_update_retry() {
         .map(|elapsed| RETRY_INTERVAL.saturating_sub(elapsed))
         .unwrap_or(RETRY_INTERVAL);
     if !remaining.is_zero() {
-        log::info!(
-            "[root-update] Previous update failed; retrying in {} seconds.",
-            remaining.as_secs()
-        );
         std::thread::sleep(remaining);
     }
-    match std::fs::remove_file(marker) {
-        Ok(()) => log::info!("[root-update] Previous update retry interval elapsed."),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => log::warn!("[root-update] Failed to clear failure marker: {}", err),
-    }
+    let _ = std::fs::remove_file(marker);
 }
 
-/// Starts the background silent auto-update scheduler for macOS.
-/// Called from `start_os_service()` which runs as root via LaunchDaemon.
 #[cfg(target_os = "macos")]
 pub fn start_auto_update_macos() {
-    // Disabled in pure LAN / Tailscale P2P mode.
+    let _ = std::thread::Builder::new()
+        .name("macos-root-auto-update".into())
+        .spawn(|| {
+            std::thread::sleep(INITIAL_CHECK_DELAY);
+            loop {
+                wait_for_failed_update_retry();
+                let next_wait = match check_update_as_root() {
+                    Ok(_) => AUTO_CHECK_INTERVAL,
+                    Err(err) => {
+                        log::warn!("[root-update] macOS auto-update check deferred/failed: {err}");
+                        RETRY_INTERVAL
+                    }
+                };
+                std::thread::sleep(next_wait);
+            }
+        });
 }
 
 #[cfg(target_os = "macos")]
 pub fn check_update_as_root() -> ResultType<bool> {
-    let _update_lock = acquire_mac_update_lock()?;
-    // Allow-auto-update setting
+    let _update_lock = acquire_root_update_lock("/var/run/laoluandesk-update.lock")?;
     if !config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE) {
-        log::info!("[root-update] Auto update is disabled, skipping.");
+        log::debug!("[root-update] Auto update is disabled, skipping.");
         return Ok(false);
     }
     if crate::is_custom_client() {
-        log::info!("[root-update] Custom client detected, skipping stock update.");
         return Ok(false);
     }
-    // Clean up only old temp dirs from previous failed updates. The detached
-    // installer keeps using its update directory after this process exits and
-    // releases the advisory lock, so a newly-started daemon must not remove a
-    // directory that still belongs to the active transaction.
+    if !has_no_active_conns_ipc() {
+        return Ok(false);
+    }
     if let Ok(entries) = std::fs::read_dir("/tmp") {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             if name_str.starts_with(".rustdeskupdate-root-")
                 || name_str.starts_with(".rustdeskdownload-")
+                || name_str.starts_with(".laoluandesk-download-")
             {
                 let path = entry.path();
                 let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -508,13 +672,7 @@ pub fn check_update_as_root() -> ResultType<bool> {
                     .is_some_and(|age| age >= RETRY_INTERVAL);
                 if metadata.file_type().is_dir() && metadata.uid() == 0 && mode == 0o700 && is_stale
                 {
-                    if let Err(err) = std::fs::remove_dir_all(&path) {
-                        log::warn!(
-                            "[root-update] Failed to remove stale temp dir {}: {}",
-                            path.display(),
-                            err
-                        );
-                    }
+                    let _ = std::fs::remove_dir_all(&path);
                 }
             }
         }
@@ -524,26 +682,16 @@ pub fn check_update_as_root() -> ResultType<bool> {
     }
     let update_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();
     if update_url.is_empty() {
-        log::info!("[root-update] No update available.");
         return Ok(false);
     }
     let query = current_update_artifact_query(false);
     let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
     let dmg_url = artifact.url.as_str();
-    log::info!(
-        "[root-update] New version: {}, downloading from {}",
-        artifact.version,
-        dmg_url
-    );
-    // Validate URL against GitHub release allowlist before downloading as root
-    let Some(file_path_validated) = get_update_download_file_from_url(dmg_url) else {
+    let Some(_) = get_update_download_file_from_url(dmg_url) else {
         bail!("[root-update] URL failed allowlist check: {}", dmg_url);
     };
-    drop(file_path_validated);
-    // Use mktemp so a local user cannot pre-create a predictable path and
-    // permanently deny updates for a reused service PID.
     let private_tmp_output = std::process::Command::new("/usr/bin/mktemp")
-        .args(["-d", "/tmp/.rustdeskdownload-XXXXXX"])
+        .args(["-d", "/tmp/.laoluandesk-download-XXXXXX"])
         .output()?;
     if !private_tmp_output.status.success() {
         bail!(
@@ -551,48 +699,450 @@ pub fn check_update_as_root() -> ResultType<bool> {
             String::from_utf8_lossy(&private_tmp_output.stderr).trim()
         );
     }
-    let private_tmp = String::from_utf8(private_tmp_output.stdout)
-        .map_err(|err| hbb_common::anyhow::anyhow!("[root-update] mktemp output error: {}", err))?
+    let private_tmp = String::from_utf8(private_tmp_output.stdout)?
         .trim()
         .to_owned();
     if private_tmp.is_empty() {
         bail!("[root-update] mktemp returned an empty download directory");
     }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&private_tmp, std::fs::Permissions::from_mode(0o700))?;
-    }
+    std::fs::set_permissions(&private_tmp, std::fs::Permissions::from_mode(0o700))?;
     let file_path = Path::new(&private_tmp).join(&artifact.file_name);
     let tmp_path = file_path.to_string_lossy().to_string();
     if let Err(err) =
         ensure_verified_update_artifact(dmg_url, &file_path, artifact.size, &artifact.sha256)
     {
-        if let Err(cleanup_err) = std::fs::remove_dir_all(&private_tmp) {
-            log::warn!(
-                "[root-update] Failed to remove temp dir {}: {}",
-                private_tmp,
-                cleanup_err
-            );
-        }
+        let _ = std::fs::remove_dir_all(&private_tmp);
         return Err(err);
     }
-    log::info!("[root-update] Downloaded and verified at {}", tmp_path);
-    // Recheck active sessions before installing — download can take minutes
     if !has_no_active_conns_ipc() {
-        if let Err(e) = std::fs::remove_dir_all(&private_tmp) {
-            log::warn!("[root-update] Failed to remove temp dir {}: {}", private_tmp, e);
-        }
+        let _ = std::fs::remove_dir_all(&private_tmp);
         bail!("[root-update] Active session started during download, deferring update.");
     }
-    // Install silently as root
     let result = crate::platform::update_from_dmg_as_root(&tmp_path, &artifact.version);
-    // Clean up download directory
-    if let Err(e) = std::fs::remove_dir_all(&private_tmp) {
-        log::warn!(
-            "[root-update] Failed to remove temp dir {}: {}",
-            private_tmp,
-            e
+    let _ = std::fs::remove_dir_all(&private_tmp);
+    result.map(|_| true)
+}
+
+#[cfg(target_os = "linux")]
+pub fn start_auto_update_linux() {
+    if unsafe { hbb_common::libc::geteuid() != 0 } {
+        return;
+    }
+    if !Path::new("/etc/pacman.conf").exists() || !Path::new("/usr/bin/pacman").exists() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("linux-root-auto-update".into())
+        .spawn(|| {
+            std::thread::sleep(INITIAL_CHECK_DELAY);
+            loop {
+                let next_wait = match apply_linux_update_as_root(false) {
+                    Ok(_) => AUTO_CHECK_INTERVAL,
+                    Err(err) => {
+                        log::warn!("[root-update] Arch Linux auto-update deferred/failed: {err}");
+                        RETRY_INTERVAL
+                    }
+                };
+                std::thread::sleep(next_wait);
+            }
+        });
+}
+
+#[cfg(target_os = "linux")]
+fn has_no_active_conns_linux() -> bool {
+    // 1. Check /proc for any --cm or --connect / --file-transfer / --port-forward session processes
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let pid_name = entry.file_name();
+            if !pid_name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let exe_path = entry.path().join("exe");
+            let Ok(exe) = std::fs::read_link(&exe_path) else {
+                continue;
+            };
+            let Some(bin) = exe.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if bin != "laoluandesk" {
+                continue;
+            }
+            let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let args: Vec<&str> = cmdline
+                .split(|b| *b == 0)
+                .filter_map(|s| std::str::from_utf8(s).ok())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if args.iter().skip(1).any(|a| {
+                matches!(
+                    *a,
+                    "--cm"
+                        | "--connect"
+                        | "--play"
+                        | "--file-transfer"
+                        | "--view-camera"
+                        | "--port-forward"
+                        | "--rdp"
+                )
+            }) {
+                return false;
+            }
+        }
+    }
+
+    // 2. Also query any active user --server IPC socket for HasNoActiveConns
+    let mut uids = Vec::new();
+    if let Ok(uid) = crate::platform::linux::get_active_userid_fresh().parse::<u32>() {
+        uids.push(uid);
+    }
+    if let Ok(entries) = std::fs::read_dir("/run/user") {
+        for entry in entries.flatten() {
+            if let Ok(uid) = entry.file_name().to_string_lossy().parse::<u32>() {
+                if !uids.contains(&uid) {
+                    uids.push(uid);
+                }
+            }
+        }
+    }
+    if let Ok(rt) = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        for uid in uids {
+            let sock = config::Config::ipc_path_for_uid(uid, "");
+            if !Path::new(&sock).exists() {
+                continue;
+            }
+            let idle = rt.block_on(async {
+                if let Ok(mut conn) = crate::ipc::connect_for_uid(1_000, uid, "").await {
+                    if conn.send(&crate::ipc::Data::HasNoActiveConns(None)).await.is_ok() {
+                        if let Ok(Some(crate::ipc::Data::HasNoActiveConns(Some(no_conns)))) =
+                            conn.next_timeout(1_000).await
+                        {
+                            return no_conns;
+                        }
+                    }
+                }
+                true
+            });
+            if !idle {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct OpenGuiSession {
+    pid: u32,
+    username: String,
+    envs: Vec<(String, String)>,
+}
+
+#[cfg(target_os = "linux")]
+fn detect_open_linux_gui_session() -> Option<OpenGuiSession> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        if exe.file_name().and_then(|s| s.to_str()) != Some("laoluandesk") {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<&str> = cmdline
+            .split(|b| *b == 0)
+            .filter_map(|s| std::str::from_utf8(s).ok())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if args.is_empty() {
+            continue;
+        }
+        // Pure GUI window has no --service / --server / --cm / --tray flag
+        if args.iter().skip(1).any(|a| a.starts_with("--")) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(entry.path()) else {
+            continue;
+        };
+        let uid = meta.uid();
+        if uid == 0 {
+            continue;
+        }
+        let username = hbb_common::users::get_user_by_uid(uid)
+            .and_then(|u| u.name().to_str().map(|s| s.to_owned()))?;
+        let mut envs = Vec::new();
+        if let Ok(raw_env) = std::fs::read(entry.path().join("environ")) {
+            for item in raw_env.split(|b| *b == 0) {
+                if let Ok(kv) = std::str::from_utf8(item) {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        if matches!(
+                            k,
+                            "DISPLAY"
+                                | "WAYLAND_DISPLAY"
+                                | "XAUTHORITY"
+                                | "XDG_RUNTIME_DIR"
+                                | "DBUS_SESSION_BUS_ADDRESS"
+                                | "XDG_CURRENT_DESKTOP"
+                                | "XDG_SESSION_TYPE"
+                                | "HOME"
+                                | "LANG"
+                        ) && !v.contains(['\'', '\n', '\r', '\0'])
+                        {
+                            envs.push((k.to_owned(), v.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        return Some(OpenGuiSession {
+            pid,
+            username,
+            envs,
+        });
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn stage_existing_temp_pkg_if_regular(src: &Path, dst: &Path) {
+    let Ok(mut src_file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(hbb_common::libc::O_NOFOLLOW)
+        .open(src)
+    else {
+        return;
+    };
+    let Ok(meta) = src_file.metadata() else {
+        return;
+    };
+    if !meta.file_type().is_file() {
+        return;
+    }
+    if let Ok(mut dst_file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dst)
+    {
+        let _ = std::io::copy(&mut src_file, &mut dst_file);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_arch_pkgname(pkg_path: &Path) -> ResultType<()> {
+    let out = std::process::Command::new("/usr/bin/pacman")
+        .arg("-Qp")
+        .arg(pkg_path)
+        .output()?;
+    if !out.status.success() {
+        bail!(
+            "pacman -Qp rejected package {}: {}",
+            pkg_path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    result.map(|_| true)
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first_line = stdout.lines().next().unwrap_or_default().trim();
+    if !first_line.starts_with("laoluandesk ") {
+        bail!("Unexpected package identity in archive: {}", first_line);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn apply_linux_update_as_root(manual: bool) -> ResultType<bool> {
+    if unsafe { hbb_common::libc::geteuid() != 0 } {
+        bail!("apply_linux_update_as_root requires root privileges");
+    }
+    if !Path::new("/etc/pacman.conf").exists() || !Path::new("/usr/bin/pacman").exists() {
+        bail!("Automatic pacman update is only supported on Arch Linux systems");
+    }
+    let _lock = acquire_root_update_lock("/var/run/laoluandesk-update.lock")?;
+    if !manual && !config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE) {
+        return Ok(false);
+    }
+    if !manual && !has_no_active_conns_linux() {
+        log::info!("[root-update] Active remote session detected on Linux; deferring update.");
+        return Ok(false);
+    }
+
+    do_check_software_update()?;
+    let update_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();
+    if update_url.is_empty() {
+        return Ok(false);
+    }
+    let query = current_update_artifact_query(false);
+    let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
+    let Some(user_cache_candidate) = get_update_download_file_from_url(&artifact.url) else {
+        bail!("[root-update] URL failed allowlist check: {}", artifact.url);
+    };
+
+    let mktemp_out = std::process::Command::new("/usr/bin/mktemp")
+        .args(["-d", "/tmp/.laoluandesk-root-upd-XXXXXX"])
+        .output()?;
+    if !mktemp_out.status.success() {
+        bail!(
+            "[root-update] mktemp failed: {}",
+            String::from_utf8_lossy(&mktemp_out.stderr).trim()
+        );
+    }
+    let private_tmp = String::from_utf8(mktemp_out.stdout)?.trim().to_owned();
+    if private_tmp.is_empty() {
+        bail!("[root-update] mktemp returned empty path");
+    }
+    std::fs::set_permissions(&private_tmp, std::fs::Permissions::from_mode(0o700))?;
+    let staged_pkg = Path::new(&private_tmp).join(&artifact.file_name);
+
+    // Reuse GUI-downloaded archive if present, still enforcing full size + SHA-256 verification inside root 0700 dir
+    if user_cache_candidate.exists() {
+        stage_existing_temp_pkg_if_regular(&user_cache_candidate, &staged_pkg);
+    }
+    if let Err(err) = ensure_verified_update_artifact(
+        &artifact.url,
+        &staged_pkg,
+        artifact.size,
+        &artifact.sha256,
+    ) {
+        let _ = std::fs::remove_dir_all(&private_tmp);
+        return Err(err);
+    }
+    if let Err(err) = verify_arch_pkgname(&staged_pkg) {
+        let _ = std::fs::remove_dir_all(&private_tmp);
+        return Err(err);
+    }
+    if !manual && !has_no_active_conns_linux() {
+        let _ = std::fs::remove_dir_all(&private_tmp);
+        bail!("[root-update] Active session started during download; deferring update.");
+    }
+
+    let open_gui = detect_open_linux_gui_session();
+    let relaunch_snippet = if let Some(gui) = open_gui {
+        let env_exports = gui
+            .envs
+            .iter()
+            .map(|(k, v)| format!("{k}='{v}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "kill {pid} >/dev/null 2>&1 || true; sleep 0.4; su - {user} -c \"{envs} nohup /usr/bin/laoluandesk >/dev/null 2>&1 &\" >/dev/null 2>&1 || true;",
+            pid = gui.pid,
+            user = gui.username,
+            envs = env_exports,
+        )
+    } else {
+        String::new()
+    };
+
+    let script = format!(
+        "sleep 0.6; /usr/bin/pacman -U --noconfirm '{pkg}'; rc=$?; rm -rf '{dir}' '{user_pkg}'; if [ \"$rc\" -eq 0 ]; then {relaunch} fi; exit \"$rc\"",
+        pkg = staged_pkg.to_string_lossy(),
+        dir = private_tmp,
+        user_pkg = user_cache_candidate.to_string_lossy(),
+        relaunch = relaunch_snippet,
+    );
+
+    let unit_name = format!(
+        "laoluandesk-self-update-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    let launched = if Path::new("/usr/bin/systemd-run").exists() {
+        std::process::Command::new("/usr/bin/systemd-run")
+            .args(["--no-block", "--collect", "--unit", &unit_name, "/bin/sh", "-c", &script])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if !launched {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("nohup /bin/sh -c \"{}\" >/dev/null 2>&1 &", script.replace('"', "\\\""))])
+            .spawn()?;
+    }
+
+    log::info!(
+        "[root-update] Launched detached Arch Linux package upgrade to v{}",
+        artifact.version
+    );
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_linux_update_from_gui(
+    file_path: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> ResultType<()> {
+    if !Path::new("/etc/pacman.conf").exists() || !Path::new("/usr/bin/pacman").exists() {
+        bail!("One-click package installation requires Arch Linux (pacman)");
+    }
+    // 1. Zero-prompt path through authenticated root laoluandesk.service IPC
+    match crate::ipc::trigger_linux_root_update() {
+        Ok(()) => return Ok(()),
+        Err(err) => {
+            log::warn!("Root service IPC update unavailable ({err}), falling back to pkexec pacman -U");
+        }
+    }
+
+    // 2. Fallback path when systemd service is stopped: verify SHA-256 in private 0700 dir & invoke pkexec
+    let mktemp_out = std::process::Command::new("/usr/bin/mktemp")
+        .args(["-d", "/tmp/.laoluandesk-gui-upd-XXXXXX"])
+        .output()?;
+    if !mktemp_out.status.success() {
+        bail!("Failed to create temporary update directory");
+    }
+    let private_dir = String::from_utf8(mktemp_out.stdout)?.trim().to_owned();
+    std::fs::set_permissions(&private_dir, std::fs::Permissions::from_mode(0o700))?;
+    let file_name = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid package filename"))?;
+    let verified_copy = Path::new(&private_dir).join(file_name);
+    stage_existing_temp_pkg_if_regular(file_path, &verified_copy);
+    // Re-verify size and SHA-256 before passing to pkexec
+    let meta = std::fs::symlink_metadata(&verified_copy)?;
+    if !meta.file_type().is_file() || meta.len() != expected_size {
+        let _ = std::fs::remove_dir_all(&private_dir);
+        bail!("Downloaded update package size mismatch");
+    }
+    {
+        use hbb_common::sha2::{Digest, Sha256};
+        let bytes = std::fs::read(&verified_copy)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if !digest.eq_ignore_ascii_case(expected_sha256) {
+            let _ = std::fs::remove_dir_all(&private_dir);
+            bail!("Downloaded update package SHA-256 verification failed");
+        }
+    }
+    verify_arch_pkgname(&verified_copy)?;
+
+    let pkg_str = verified_copy.to_string_lossy().to_string();
+    std::thread::spawn(move || {
+        let status = std::process::Command::new("/usr/bin/pkexec")
+            .args(["/usr/bin/pacman", "-U", "--noconfirm", &pkg_str])
+            .status();
+        let _ = std::fs::remove_dir_all(&private_dir);
+        if matches!(status, Ok(s) if s.success()) {
+            let _ = std::process::Command::new("/usr/bin/laoluandesk").spawn();
+            std::process::exit(0);
+        }
+    });
+    Ok(())
 }

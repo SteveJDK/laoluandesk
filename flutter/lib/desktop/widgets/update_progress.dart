@@ -261,31 +261,20 @@ class UpdateProgressState extends State<UpdateProgress> {
     }
   }
 
-  void updateMsgBox() {
+  void updateMsgBox() async {
     final releasePageUrl = widget.releasePageUrl;
     final downloadUrl = widget.downloadUrl;
-    msgBox(
-      gFFI.sessionId,
-      'custom-nocancel',
-      '{$appName} Update',
-      '{$appName}-to-update-tip',
-      '',
-      gFFI.dialogManager,
-      onSubmit: () async {
-        debugPrint('Downloaded, update to new version now');
-        platformFFI.registerEventHandler(_eventKeyUpdateMe, _eventKeyUpdateMe,
-            (evt) => _handleUpdateMe(releasePageUrl, evt),
-            replace: true);
-        try {
-          await bind.mainSetCommon(key: 'update-me', value: downloadUrl);
-        } catch (error) {
-          platformFFI.unregisterEventHandler(
-              _eventKeyUpdateMe, _eventKeyUpdateMe);
-          _showUpdateError(releasePageUrl, error.toString());
-        }
-      },
-      submitTimeout: 5,
-    );
+    gFFI.dialogManager.dismissAll();
+    debugPrint('Downloaded, update to new version now');
+    platformFFI.registerEventHandler(
+        _eventKeyUpdateMe, _eventKeyUpdateMe, (evt) => _handleUpdateMe(releasePageUrl, evt),
+        replace: true);
+    try {
+      await bind.mainSetCommon(key: 'update-me', value: downloadUrl);
+    } catch (error) {
+      platformFFI.unregisterEventHandler(_eventKeyUpdateMe, _eventKeyUpdateMe);
+      _showUpdateError(releasePageUrl, error.toString());
+    }
   }
 
   @override

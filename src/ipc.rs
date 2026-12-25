@@ -163,6 +163,18 @@ pub(crate) async fn connect_root_service(
     Ok(connection)
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn trigger_linux_root_update() -> ResultType<()> {
+    let mut conn = connect_root_service(2_000).await?;
+    conn.send(&Data::TriggerLinuxRootUpdate(None)).await?;
+    match conn.next_timeout(120_000).await? {
+        Some(Data::TriggerLinuxRootUpdate(Some(Ok(())))) => Ok(()),
+        Some(Data::TriggerLinuxRootUpdate(Some(Err(err)))) => bail!("{err}"),
+        _ => bail!("Unexpected response from root update service"),
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", content = "c")]
 pub enum FS {
@@ -540,8 +552,10 @@ pub enum Data {
     #[cfg(target_os = "windows")]
     PortForwardSessionCount(Option<usize>),
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     HasNoActiveConns(Option<bool>),
+    #[cfg(target_os = "linux")]
+    TriggerLinuxRootUpdate(Option<std::result::Result<(), String>>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -698,7 +712,14 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                     // uinput IPC paths while still minimizing exposed message surface here.
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if postfix == crate::POSTFIX_SERVICE {
-                                        if matches!(&data, Data::SyncConfig(_)) {
+                                        #[cfg(target_os = "linux")]
+                                        let allowed_service_msg = matches!(
+                                            &data,
+                                            Data::SyncConfig(_) | Data::TriggerLinuxRootUpdate(None)
+                                        );
+                                        #[cfg(target_os = "macos")]
+                                        let allowed_service_msg = matches!(&data, Data::SyncConfig(_));
+                                        if allowed_service_msg {
                                             #[cfg(target_os = "macos")]
                                             if !ipc_auth::is_active_sync_peer(&stream) {
                                                 break;
@@ -1275,7 +1296,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                     .await
             );
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Data::HasNoActiveConns(None) => {
             allow_err!(
                 stream
@@ -1284,6 +1305,13 @@ async fn handle(data: Data, stream: &mut Connection) {
                     )))
                     .await
             );
+        }
+        #[cfg(target_os = "linux")]
+        Data::TriggerLinuxRootUpdate(None) => {
+            let res = crate::updater::apply_linux_update_as_root(true)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            allow_err!(stream.send(&Data::TriggerLinuxRootUpdate(Some(res))).await);
         }
         #[cfg(all(
             feature = "flutter",

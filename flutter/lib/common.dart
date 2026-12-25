@@ -1585,7 +1585,9 @@ String translate(String name) {
 // sciter: Does not have the function, but it should be kept the same.
 bool option2bool(String option, String value) {
   bool res;
-  if (option.startsWith("enable-")) {
+  if (option == kOptionAllowAutoUpdate) {
+    res = value != "N";
+  } else if (option.startsWith("enable-")) {
     res = value != "N";
   } else if (option.startsWith("allow-") ||
       option == kOptionStopService ||
@@ -1600,7 +1602,9 @@ bool option2bool(String option, String value) {
 
 String bool2option(String option, bool b) {
   String res;
-  if (option.startsWith('enable-') &&
+  if (option == kOptionAllowAutoUpdate) {
+    res = b ? defaultOptionYes : 'N';
+  } else if (option.startsWith('enable-') &&
       option != kOptionEnableUdpPunch &&
       option != kOptionEnableIpv6Punch &&
       option != kOptionEnableWebrtc) {
@@ -4108,8 +4112,20 @@ void checkUpdate() {
       platformFFI.registerEventHandler(
           kCheckSoftwareUpdateFinish, kCheckSoftwareUpdateFinish,
           (Map<String, dynamic> evt) async {
-        if (evt['url'] is String) {
-          stateGlobal.updateUrl.value = evt['url'];
+        final nextUrl = (evt['url'] is String) ? (evt['url'] as String) : '';
+        stateGlobal.updateUrl.value = nextUrl;
+        if (evt['manual'] == 'true') {
+          final err = (evt['error'] is String) ? (evt['error'] as String) : '';
+          if (err.isNotEmpty) {
+            showToast('${translate('Error')}: $err');
+          } else if (nextUrl.isEmpty) {
+            showToast(translate('Already up to date'));
+          } else {
+            final ver = (evt['version'] is String) ? (evt['version'] as String) : '';
+            showToast(ver.isNotEmpty
+                ? '${translate('New version available')}: v$ver'
+                : translate('New version available'));
+          }
         }
       });
       Timer(const Duration(seconds: 1), () async {
