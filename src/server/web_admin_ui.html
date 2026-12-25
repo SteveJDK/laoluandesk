@@ -2535,7 +2535,6 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     const memRound = Math.min(100, Math.round(memPctNum));
     document.getElementById("host-sys-kv").innerHTML = `
       <div class="kv-row"><span>主机名称</span><span>${esc(d.hostname)}</span></div>
-      <div class="kv-row"><span>设备 ID</span><span>${esc(d.device_id || "-")}</span></div>
       <div class="kv-row"><span>操作系统</span><span>${esc(d.os)} (${esc(d.arch)})</span></div>
       <div class="kv-row"><span>内核版本</span><span>${esc(d.kernel_version || "-")}</span></div>
       <div class="kv-row"><span>系统运行时长</span><span>${esc(fmtUptime(d.uptime_secs))}</span></div>
@@ -2627,7 +2626,7 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       if (!r.ok) return;
       const d = await r.json();
       hostInfo = d;
-      document.getElementById("top-hostname").textContent = `${d.hostname} (${d.device_id || "直连"})`;
+      document.getElementById("top-hostname").textContent = `${d.hostname} (P2P :${d.direct_port || 28118})`;
       document.title = `${d.hostname} · 老乱远程 Web 控制台`;
       if (Array.isArray(d.displays) && document.getElementById("vnc-display-select").options.length === 0) {
         populateDisplaySelect(d.displays, d.primary_display || 0);
@@ -2716,7 +2715,7 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       showToast(trStr("被控主机当前未开启远程重启权限"));
       return;
     }
-    const hostLabel = `${hostInfo.hostname || "-"} (${hostInfo.device_id || "LAN"})`;
+    const hostLabel = `${hostInfo.hostname || "-"}`;
     const activeCount = ((hostInfo.native_sessions || []).length + (hostInfo.web_sessions || []).length);
     document.getElementById("reboot-target-host").textContent = hostLabel;
     document.getElementById("reboot-active-conns").textContent = String(activeCount);
@@ -2994,7 +2993,6 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     "大小": ["大小", "Size"],
     "修改时间": ["修改時間", "Modified"],
     "主机名称": ["主機名稱", "Hostname"],
-    "设备 ID": ["裝置 ID", "Device ID"],
     "操作系统": ["作業系統", "OS"],
     "桌面用户 / 版本": ["桌面使用者 / 版本", "User / Version"],
     "物理内存": ["實體記憶體", "Memory"],

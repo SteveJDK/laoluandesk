@@ -15,6 +15,7 @@ mod server;
 pub use self::server::*;
 mod client;
 mod lan;
+pub mod network_access;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
 #[cfg(not(any(target_os = "ios")))]
@@ -46,6 +47,8 @@ mod auth_2fa;
 mod trusted_devices;
 #[cfg(not(target_os = "ios"))]
 mod clipboard;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod cli_agent;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod core_main;
 mod custom_server;

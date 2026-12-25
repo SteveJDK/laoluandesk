@@ -62,6 +62,7 @@ pub const OPTION_ALLOW_WEB_ADMIN: &str = "allow-web-admin";
 pub const OPTION_WEB_ADMIN_PORT: &str = "web-admin-port";
 pub const OPTION_WHITELIST: &str = "whitelist";
 pub const OPTION_IP_BLACKLIST: &str = "ip-blacklist";
+pub const OPTION_BLOCKED_NETWORKS: &str = "blocked-networks";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
 pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";

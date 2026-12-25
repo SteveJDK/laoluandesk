@@ -565,6 +565,30 @@ mod test {
                     .is_empty(),
                 "missing open button label for {locale}"
             );
+            assert!(
+                !table
+                    .get("Network access control")
+                    .copied()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "missing network access control title for {locale}"
+            );
+            assert!(
+                !table
+                    .get("Allowed for remote control")
+                    .copied()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "missing allowed badge label for {locale}"
+            );
+            assert!(
+                !table
+                    .get("Blacklisted (Disabled)")
+                    .copied()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "missing blacklisted badge label for {locale}"
+            );
         }
     }
 }

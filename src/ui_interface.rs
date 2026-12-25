@@ -872,13 +872,17 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
     config::LanPeers::load()
         .peers
         .iter()
-        .map(|peer| {
-            HashMap::<&str, String>::from_iter([
-                ("id", peer.id.clone()),
+        .filter_map(|peer| {
+            let addr = crate::lan::preferred_discovery_peer_address(peer);
+            if addr.is_empty() {
+                return None;
+            }
+            Some(HashMap::<&str, String>::from_iter([
+                ("id", addr),
                 ("username", peer.username.clone()),
                 ("hostname", peer.hostname.clone()),
                 ("platform", peer.platform.clone()),
-            ])
+            ]))
         })
         .collect()
 }
@@ -887,7 +891,18 @@ pub fn get_lan_peers() -> Vec<HashMap<&'static str, String>> {
 pub fn remove_discovered(id: String) {
     crate::lan::forget_passive_peer(&id);
     let mut peers = config::LanPeers::load().peers;
-    peers.retain(|x| x.id != id);
+    peers.retain(|x| {
+        if x.id == id
+            || x.ip_mac.contains_key(&id)
+            || crate::lan::preferred_discovery_peer_address(x) == id
+            || (!x.hostname.is_empty() && x.hostname.eq_ignore_ascii_case(&id))
+        {
+            crate::lan::forget_passive_peer(&x.id);
+            false
+        } else {
+            true
+        }
+    });
     config::LanPeers::store(&peers);
 }
 

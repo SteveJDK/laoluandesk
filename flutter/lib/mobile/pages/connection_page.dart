@@ -346,8 +346,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           color: MyTheme.idColor,
                         ),
                         decoration: InputDecoration(
-                          labelText: '${translate('Remote ID')} / IP',
-                          hintText: 'LAN / Tailscale IP (:28118)',
+                          labelText: translate('Remote Address'),
+                          hintText: 'LAN / Tailscale IP / Hostname (:28118)',
                           border: InputBorder.none,
                           helperStyle: const TextStyle(
                             fontWeight: FontWeight.bold,

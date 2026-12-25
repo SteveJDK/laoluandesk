@@ -1285,6 +1285,15 @@ impl Connection<'_> {
                         conn.turn_on_privacy(impl_key).await;
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
+                    if crate::network_access::is_network_access_blocked(
+                        addr.ip(),
+                        Some(conn.stream.local_addr().ip()),
+                        &Config::get_option(keys::OPTION_BLOCKED_NETWORKS),
+                    ) {
+                        conn.send_close_reason_no_retry("Your ip is blocked by the peer").await;
+                        conn.on_close("network blacklisted", true).await;
+                        break;
+                    }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
                             conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
@@ -1555,6 +1564,16 @@ impl Connection<'_> {
         // pair the old blacklist with the new whitelist and admit a source both versions refuse.
         let options = Config::get_options();
         let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
+        let local_ip = Some(self.stream.local_addr().ip());
+        if crate::network_access::is_network_access_blocked(
+            addr.ip(),
+            local_ip,
+            option(keys::OPTION_BLOCKED_NETWORKS),
+        ) {
+            self.send_login_error("Your ip is blocked by the peer").await;
+            self.post_alarm_audit(AlarmAuditType::IpBlacklist, json!({ "ip": addr.ip() }));
+            return false;
+        }
         if is_ip_blacklisted(addr.ip(), option(keys::OPTION_IP_BLACKLIST)) {
             self.send_login_error("Your ip is blocked by the peer").await;
             self.post_alarm_audit(AlarmAuditType::IpBlacklist, json!({ "ip": addr.ip() }));
@@ -1586,35 +1605,7 @@ impl Connection<'_> {
     }
 
     async fn check_id_whitelist(&mut self) -> bool {
-        let id_whitelist: Vec<String> = Config::get_option(keys::OPTION_ID_WHITELIST)
-            .split(',')
-            .map(|x| x.trim().to_owned())
-            .filter(|x| !x.is_empty())
-            .collect();
-        if id_whitelist.is_empty() {
-            return true;
-        }
-        // Limit before matching, or a match returning early would never touch the counter and
-        // leave enumeration unthrottled. Not cleared here: `my_id` is self-reported, so that
-        // would let anyone holding one allowed id reset the budget between probes.
-        self.decay_id_whitelist_failures();
-        let (failure, res) = self.check_failure(FAILURE_IDX_ID_WHITELIST).await;
-        if !res {
-            // check_failure sent the error; its other callers keep the connection open.
-            self.sent_final_message = true;
-            return false;
-        }
-        if id_whitelist_allows(&id_whitelist, &self.lr.my_id) {
-            return true;
-        }
-        self.update_failure(failure, false, FAILURE_IDX_ID_WHITELIST);
-        self.send_login_error_before_close("Your ID is blocked by the peer")
-            .await;
-        self.post_alarm_audit(
-            AlarmAuditType::IdWhitelist,
-            json!({ "id": self.lr.my_id.clone(), "ip": self.ip.clone(), "name": self.lr.my_name.clone() }),
-        );
-        false
+        true
     }
 
     // What `check_failure` consults: the source address, plus shared IPv6 prefixes.
@@ -2074,6 +2065,7 @@ impl Connection<'_> {
             self.inner.id(),
             auth_conn_type,
             self.session_key(),
+            self.ip.clone(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
@@ -2549,13 +2541,18 @@ impl Connection<'_> {
     }
 
     fn try_start_cm(&mut self, peer_id: String, name: String, authorized: bool) {
+        let display_peer = if !self.ip.is_empty() {
+            self.ip.clone()
+        } else {
+            peer_id
+        };
         self.send_to_cm(ipc::Data::Login {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
             is_view_camera: self.view_camera,
             is_terminal: self.terminal,
             port_forward: self.port_forward_address.clone(),
-            peer_id,
+            peer_id: display_peer,
             name,
             avatar: self.lr.avatar.clone(),
             authorized,
@@ -4297,11 +4294,20 @@ impl Connection<'_> {
                         return true;
                     }
                     if let Some(tx) = self.inner.tx.clone() {
-                        crate::video_service::set_take_screenshot(
+                        crate::video_service::set_take_screenshot_with_options(
                             self.video_source(),
                             request.display as _,
                             request.sid.clone(),
                             tx,
+                            crate::video_service::ScreenshotOptions {
+                                format: request
+                                    .format
+                                    .enum_value()
+                                    .unwrap_or(ScreenshotFormat::SCREENSHOT_PNG),
+                                quality: request.quality,
+                                max_width: request.max_width,
+                                max_height: request.max_height,
+                            },
                         );
                         self.refresh_video_display(Some(request.display as usize));
                     }
@@ -6597,6 +6603,32 @@ impl Connection<'_> {
             // unreachable, but keep it for safety
             bail!("Terminal user token is not set.");
         };
+
+        if let Some(terminal_action::Union::Exec(exec)) = action.union {
+            let svc_tok = user_token.to_terminal_service_token();
+            let mut inner = self.inner.clone();
+            tokio::spawn(async move {
+                let req_id = exec.request_id.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    super::terminal_exec::execute_command(exec, svc_tok)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    let mut r = TerminalExecResult::new();
+                    r.request_id = req_id;
+                    r.exit_code = -1;
+                    r.error = format!("Exec worker task panicked: {}", e);
+                    r
+                });
+                let mut resp = TerminalResponse::new();
+                resp.set_exec_result(res);
+                let mut msg_out = Message::new();
+                msg_out.set_terminal_response(resp);
+                inner.send(msg_out.into());
+            });
+            return Ok(());
+        }
+
         let mut proxy = terminal_service::TerminalServiceProxy::new(
             self.terminal_service_id.clone(),
             Some(self.terminal_persistent),
@@ -7160,6 +7192,7 @@ pub struct AuthedConn {
     pub conn_id: i32,
     pub conn_type: AuthConnType,
     pub session_key: SessionKey,
+    pub peer_ip: String,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
 }
@@ -7208,6 +7241,7 @@ mod raii {
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
+            peer_ip: String,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
         ) -> Self {
@@ -7218,6 +7252,7 @@ mod raii {
                 conn_id,
                 conn_type,
                 session_key,
+                peer_ip,
                 sender,
                 printer,
             });
@@ -7580,6 +7615,13 @@ pub(crate) fn check_update_temporary_password_for_ip(ip: &str, temporary_passwor
 }
 
 pub(crate) fn check_ip_access_for_peer(ip: IpAddr) -> Result<(), &'static str> {
+    check_ip_access_for_peer_and_local(ip, None)
+}
+
+pub(crate) fn check_ip_access_for_peer_and_local(
+    ip: IpAddr,
+    local_ip: Option<IpAddr>,
+) -> Result<(), &'static str> {
     let ip = match ip {
         IpAddr::V6(v6) if !ip.is_loopback() => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -7592,6 +7634,13 @@ pub(crate) fn check_ip_access_for_peer(ip: IpAddr) -> Result<(), &'static str> {
     };
     let options = Config::get_options();
     let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
+    if crate::network_access::is_network_access_blocked(
+        ip,
+        local_ip,
+        option(keys::OPTION_BLOCKED_NETWORKS),
+    ) {
+        return Err("Your ip is blocked by the peer");
+    }
     if is_ip_blacklisted(ip, option(keys::OPTION_IP_BLACKLIST)) {
         return Err("Your ip is blocked by the peer");
     }
@@ -7901,7 +7950,11 @@ pub(crate) fn list_active_native_sessions() -> Vec<ActiveNativeSessionInfo> {
         .map(|c| ActiveNativeSessionInfo {
             conn_id: c.conn_id,
             conn_type: c.conn_type.as_str().to_owned(),
-            peer_id: c.session_key.peer_id.clone(),
+            peer_id: if !c.peer_ip.is_empty() {
+                c.peer_ip.clone()
+            } else {
+                c.session_key.peer_id.clone()
+            },
             peer_name: c.session_key.name.clone(),
         })
         .collect()
@@ -8756,6 +8809,7 @@ mod test {
             conn_id,
             conn_type,
             session_key,
+            peer_ip: String::new(),
             sender: mpsc::unbounded_channel().0,
             printer: false,
         };

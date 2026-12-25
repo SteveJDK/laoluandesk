@@ -456,7 +456,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
-                                  : '${translate('Enter Remote ID')} / IP (:28118)',
+                                  : translate('Enter Remote IP or Hostname'),
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 15, vertical: 13)),
                           controller: fieldTextEditingController,

@@ -63,6 +63,19 @@ pub fn core_main() -> Option<CoreMainAction> {
         // return None to terminate the process
         return None;
     }
+    {
+        let raw_env_args: Vec<String> = std::env::args().collect();
+        if let Some(first_sub) = raw_env_args.get(1).map(String::as_str) {
+            if crate::cli_agent::is_cli_invocation(first_sub) {
+                crate::cli_agent::run_cli_and_exit(&raw_env_args[2..]);
+            }
+            #[cfg(target_os = "windows")]
+            if first_sub == "--exec-helper" {
+                crate::server::terminal_exec::run_windows_exec_helper_cli(&raw_env_args[2..]);
+                return None;
+            }
+        }
+    }
     let mut args = Vec::new();
     let mut flutter_args = Vec::new();
     let mut i = 0;
@@ -478,31 +491,6 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
             }
             return None;
-        } else if args[0] == "--get-id" {
-            println!("{}", crate::ipc::get_id());
-            return None;
-        } else if args[0] == "--set-id" {
-            if is_cli_setting_change_disabled() {
-                println!("Settings are disabled!");
-                return None;
-            }
-            if config::Config::is_disable_change_id() {
-                println!("Changing ID is disabled!");
-                return None;
-            }
-            if args.len() == 2 {
-                if crate::platform::is_installed() && is_root() {
-                    let old_id = crate::ipc::get_id();
-                    let mut res = crate::ui_interface::change_id_shared(args[1].to_owned(), old_id);
-                    if res.is_empty() {
-                        res = "Done!".to_owned();
-                    }
-                    println!("{}", res);
-                } else {
-                    println!("Installation and administrative privileges required!");
-                }
-            }
-            return None;
         } else if args[0] == "--config" {
             if args.len() == 2 && !args[0].contains("host=") {
                 if crate::platform::is_installed() && is_root() {
@@ -891,8 +879,6 @@ fn is_user_main_ipc_scope_cli_command(args: &[String]) -> bool {
         args.first().map(String::as_str),
         Some("--password")
             | Some("--set-unlock-pin")
-            | Some("--get-id")
-            | Some("--set-id")
             | Some("--config")
             | Some("--option")
             | Some("--assign")

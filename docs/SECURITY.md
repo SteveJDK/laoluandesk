@@ -2,9 +2,10 @@
 
 ## Network Boundary
 
-- `laoluandesk` operates strictly in **serverless peer-to-peer mode** for LAN and Tailscale private networks.
-- No public rendezvous server, relay server, API endpoint, or auto-update server is contacted.
-- Discovery UDP (`28119`) only accepts and responds to pings from local/private/link-local/loopback subnets and Tailscale address ranges (`100.64.0.0/10`, `fc00::/7`, `fe80::/10`).
+- `laoluandesk` operates strictly in **serverless peer-to-peer mode** for LAN and Tailscale private networks, using direct IP / hostname addressing with no central numeric ID registry.
+- No public rendezvous server, relay server, or third-party telemetry endpoint is ever contacted. Optional auto-update checks query only official `SteveJDK/laoluandesk` GitHub Releases over HTTPS with SHA-256 verification and can be disabled in Settings.
+- **Per-Network Access Selection & Blacklisting (`blocked-networks`)**: Incoming remote control is allowed on all connected networks by default, and individual interfaces/subnets (e.g., Wired LAN 1, Wired LAN 2, Wi-Fi, Tailscale `100.64.0.0/10` + `fd7a:115c:a1e0::/48`, VPN) can be blacklisted in Settings — checking both peer source IP and receiving local interface IP across `TCP 28118`, `TCP 28117`, and `UDP 28119`, and immediately disconnecting active sessions on newly blacklisted networks.
+- Discovery UDP (`28119`) only accepts and responds to pings from local/private/link-local/loopback subnets and Tailscale address ranges (`100.64.0.0/10`, `fc00::/7`, `fe80::/10`) that are not blacklisted.
 
 ## Session Encryption & Authentication
 

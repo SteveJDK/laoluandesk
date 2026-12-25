@@ -3003,11 +3003,15 @@ Widget trustedDevicesTable(
               },
             )),
             DataColumn(label: Text(translate('Platform'))),
-            DataColumn(label: Text(translate('ID'))),
+            DataColumn(label: Text(translate('Remote Host'))),
             DataColumn(label: Text(translate('Username'))),
             DataColumn(label: Text(translate('Days remaining'))),
           ],
           rows: devices.map((device) {
+            final hostLabel =
+                (device.id.isEmpty || RegExp(r'^\d+$').hasMatch(device.id))
+                    ? (device.name.isNotEmpty ? device.name : '-')
+                    : device.id;
             return DataRow(cells: [
               DataCell(Checkbox(
                 value: selectedDevices.contains(device.recordId),
@@ -3022,7 +3026,7 @@ Widget trustedDevicesTable(
                 },
               )),
               DataCell(Text(device.platform)),
-              DataCell(Text(device.id)),
+              DataCell(Text(hostLabel)),
               DataCell(Text(device.name)),
               DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
                 Text(device.daysRemaining()),

@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VERSION="${VERSION:-1.5.14}"
+VERSION="${VERSION:-1.5.15}"
 
 export IPHONEOS_DEPLOYMENT_TARGET="15.0"
 IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"

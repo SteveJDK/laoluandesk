@@ -517,7 +517,7 @@ impl Client {
                 .peers
                 .into_iter()
                 .filter(|p| {
-                    p.id == query
+                    p.ip_mac.contains_key(query)
                         || (!p.hostname.is_empty() && p.hostname.eq_ignore_ascii_case(query))
                 })
                 .flat_map(|p| p.ip_mac.into_keys())
@@ -527,13 +527,12 @@ impl Client {
             ips
         };
 
-        let mut last_err = None;
-        let mut candidate_ips = lookup_discovered_ips(peer_trimmed);
-        let is_numeric_id = peer_trimmed.chars().all(|c| c.is_ascii_digit());
-        if candidate_ips.is_empty() && is_numeric_id {
-            let _ = crate::lan::discover_async().await;
-            candidate_ips = lookup_discovered_ips(peer_trimmed);
+        if !peer_trimmed.is_empty() && peer_trimmed.chars().all(|c| c.is_ascii_digit()) {
+            bail!("Direct P2P connections require an IP address or hostname");
         }
+
+        let mut last_err = None;
+        let candidate_ips = lookup_discovered_ips(peer_trimmed);
         for ip in &candidate_ips {
             let target = check_port(ip, direct_port);
             match connect_tcp_local(target, None, CONNECT_TIMEOUT).await {
@@ -545,40 +544,20 @@ impl Client {
                 }
             }
         }
-        if last_err.is_some() && is_numeric_id {
-            // Peer may have obtained a new DHCP/Tailscale IP; refresh discovery once and retry.
-            let _ = crate::lan::discover_async().await;
-            for ip in lookup_discovered_ips(peer_trimmed) {
-                if candidate_ips.contains(&ip) {
-                    continue;
-                }
-                let target = check_port(&ip, direct_port);
-                if let Ok(stream) = connect_tcp_local(target, None, CONNECT_TIMEOUT).await {
-                    return Ok(((stream, true, None, None, "TCP"), (0, "".to_owned()), false));
-                }
-            }
-        }
 
         // 4. Bare hostname / Tailscale MagicDNS hostname / mDNS .local name (without :port)
-        if !is_numeric_id {
-            let target = check_port(peer_trimmed, direct_port);
-            return Ok((
-                (
-                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    "TCP",
-                ),
-                (0, "".to_owned()),
-                false,
-            ));
+        let target = check_port(peer_trimmed, direct_port);
+        match connect_tcp_local(target, None, CONNECT_TIMEOUT).await {
+            Ok(stream) => {
+                return Ok(((stream, true, None, None, "TCP"), (0, "".to_owned()), false));
+            }
+            Err(e) => {
+                if let Some(prev) = last_err {
+                    return Err(prev);
+                }
+                return Err(e);
+            }
         }
-
-        if let Some(err) = last_err {
-            return Err(err);
-        }
-        bail!("Peer not found on LAN or Tailscale network");
     }
 
     fn is_expected_webrtc_ice_candidate(ice: &IceCandidate, session_key: &str) -> bool {
@@ -3777,7 +3756,7 @@ impl LoginConfigHandler {
         os_password: String,
         password: Vec<u8>,
     ) -> Message {
-        let my_id = Config::get_id();
+        let my_id = crate::whoami_hostname();
         let (my_id, pure_id) = if let Some((id, _, _)) = self.other_server.as_ref() {
             let server = Config::get_rendezvous_server();
             (format!("{my_id}@{server}"), id.clone())
@@ -5400,6 +5379,7 @@ pub mod peer_online {
 
             for p in &cached_peers {
                 if p.id == trimmed
+                    || p.ip_mac.contains_key(trimmed)
                     || (!p.hostname.is_empty() && p.hostname.eq_ignore_ascii_case(trimmed))
                 {
                     for ip_str in p.ip_mac.keys() {

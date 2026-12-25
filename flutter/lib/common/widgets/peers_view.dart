@@ -22,7 +22,7 @@ typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
 
 class PeerSortType {
-  static const String remoteId = 'Remote ID';
+  static const String remoteId = 'Remote Address';
   static const String remoteHost = 'Remote Host';
   static const String username = 'Username';
   static const String status = 'Status';

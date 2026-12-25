@@ -75,11 +75,15 @@ impl TOTPInfo {
 }
 
 pub fn generate2fa() -> String {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let id = crate::ipc::get_id();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let id = Config::get_id();
-    if let Ok(info) = TOTPInfo::gen_totp_info(id, 6) {
+    let label = {
+        let h = crate::whoami_hostname();
+        if h.trim().is_empty() {
+            "host".to_owned()
+        } else {
+            h
+        }
+    };
+    if let Ok(info) = TOTPInfo::gen_totp_info(label, 6) {
         if let Ok(totp) = info.new_totp() {
             let code = totp.get_url();
             *CURRENT_2FA.lock().unwrap() = Some((info, totp));

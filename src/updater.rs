@@ -779,6 +779,8 @@ fn has_no_active_conns_linux() -> bool {
                 matches!(
                     *a,
                     "--cm"
+                        | "cli"
+                        | "--cli"
                         | "--connect"
                         | "--play"
                         | "--file-transfer"

@@ -706,7 +706,11 @@ async fn handle_http_or_ws_conn(
     epoch_rx: watch::Receiver<u64>,
 ) -> ResultType<()> {
     let peer_ip = peer_addr.ip();
-    if let Err(msg) = super::connection::check_ip_access_for_peer(peer_ip) {
+    let local_ip = stream
+        .local_addr()
+        .ok()
+        .map(|a| hbb_common::try_into_v4(a).ip());
+    if let Err(msg) = super::connection::check_ip_access_for_peer_and_local(peer_ip, local_ip) {
         let _ = write_json_response(&mut stream, 403, &[], json!({ "error": msg })).await;
         return Ok(());
     }
@@ -752,7 +756,8 @@ async fn handle_http_or_ws_conn(
             write_json_response(&mut stream, code, &[], json!({ "error": msg })).await?;
             return Ok(());
         }
-        return handle_websocket_upgrade(stream, raw_buf, head, peer_ip, server, epoch_rx).await;
+        return handle_websocket_upgrade(stream, raw_buf, head, peer_ip, local_ip, server, epoch_rx)
+            .await;
     }
 
     let max_body = if head.path == "/api/fs/upload" {
@@ -802,7 +807,7 @@ async fn handle_http_or_ws_conn(
         body.truncate(content_len);
     }
 
-    route_http_request(&mut stream, peer_ip, &head, body).await
+    route_http_request(&mut stream, peer_ip, &head, body, server).await
 }
 
 async fn route_http_request(
@@ -810,6 +815,7 @@ async fn route_http_request(
     peer_ip: IpAddr,
     head: &ParsedHttpHead,
     body: Vec<u8>,
+    server: ServerPtr,
 ) -> ResultType<()> {
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
@@ -887,6 +893,22 @@ async fn route_http_request(
         ("POST", "/api/host/reboot") => {
             match authenticate_request(peer_ip, head, true, None) {
                 Ok(_) => handle_host_reboot(stream, peer_ip, &body).await,
+                Err((code, msg)) => {
+                    write_json_response(stream, code, &[], json!({ "error": msg })).await
+                }
+            }
+        }
+        ("POST", "/api/terminal/exec") => {
+            match authenticate_request(peer_ip, head, true, None) {
+                Ok(_) => handle_web_terminal_exec(stream, &body).await,
+                Err((code, msg)) => {
+                    write_json_response(stream, code, &[], json!({ "error": msg })).await
+                }
+            }
+        }
+        ("GET", "/api/desktop/screenshot") => {
+            match authenticate_request(peer_ip, head, false, None) {
+                Ok(_) => handle_web_desktop_screenshot(stream, head, server).await,
                 Err((code, msg)) => {
                     write_json_response(stream, code, &[], json!({ "error": msg })).await
                 }
@@ -1852,7 +1874,6 @@ async fn handle_host_info(stream: &mut TcpStream, current_sess: &WebSession) -> 
 
     let mut payload = serde_json::Map::with_capacity(44);
     payload.insert("hostname".to_owned(), json!(crate::common::whoami_hostname()));
-    payload.insert("device_id".to_owned(), json!(Config::get_id()));
     payload.insert("version".to_owned(), json!(crate::VERSION));
     payload.insert("os".to_owned(), json!(snap.os_desc));
     payload.insert("kernel_version".to_owned(), json!(snap.kernel_version));
@@ -1891,6 +1912,12 @@ async fn handle_host_info(stream: &mut TcpStream, current_sess: &WebSession) -> 
     );
     payload.insert("web_sessions".to_owned(), json!(web_sessions));
     payload.insert("home_dir".to_owned(), json!(home_dir));
+    let blocked_nets_csv = Config::get_option(keys::OPTION_BLOCKED_NETWORKS);
+    let live_nets = crate::network_access::collect_live_iface_networks();
+    let net_entries =
+        crate::network_access::build_network_access_entries(&live_nets, &blocked_nets_csv);
+    payload.insert("blocked_networks".to_owned(), json!(blocked_nets_csv));
+    payload.insert("detected_networks".to_owned(), json!(net_entries));
 
     write_json_response(stream, 200, &[], Value::Object(payload)).await
 }
@@ -2014,6 +2041,228 @@ async fn handle_host_reboot(
         })
         .ok();
     Ok(())
+}
+
+#[derive(Deserialize, Default)]
+struct WebTerminalExecReq {
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    #[serde(default)]
+    stdin: String,
+    #[serde(default)]
+    timeout_secs: u32,
+    #[serde(default)]
+    max_output_bytes: u32,
+}
+
+async fn handle_web_terminal_exec(stream: &mut TcpStream, body: &[u8]) -> ResultType<()> {
+    if !super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_TERMINAL) {
+        return write_json_response(
+            stream,
+            403,
+            &[],
+            json!({ "error": "No permission of terminal" }),
+        )
+        .await;
+    }
+    let Ok(req) = serde_json::from_slice::<WebTerminalExecReq>(body) else {
+        return write_json_response(stream, 400, &[], json!({ "error": "Invalid JSON" })).await;
+    };
+    if req.command.trim().is_empty() {
+        return write_json_response(stream, 400, &[], json!({ "error": "Empty command" })).await;
+    }
+    let user_token = match super::connection::resolve_web_terminal_user_token().await {
+        Ok(tok) => tok,
+        Err(msg) => {
+            return write_json_response(stream, 403, &[], json!({ "error": msg })).await;
+        }
+    };
+
+    let mut pb_req = ExecTerminal::new();
+    pb_req.request_id = random_hex(8);
+    pb_req.command = req.command;
+    pb_req.args = req.args;
+    pb_req.cwd = req.cwd;
+    pb_req.env = req.env;
+    pb_req.stdin_data = Bytes::from(req.stdin.into_bytes());
+    pb_req.timeout_secs = req.timeout_secs;
+    pb_req.max_output_bytes = req.max_output_bytes;
+
+    let res = tokio::task::spawn_blocking(move || {
+        super::terminal_exec::execute_command(pb_req, user_token)
+    })
+    .await?;
+
+    let status = if res.error.is_empty() { 200 } else { 400 };
+    write_json_response(
+        stream,
+        status,
+        &[],
+        json!({
+            "ok": res.error.is_empty() && res.exit_code == 0 && !res.timed_out,
+            "exit_code": res.exit_code,
+            "timed_out": res.timed_out,
+            "truncated": res.truncated,
+            "duration_ms": res.duration_ms,
+            "stdout": String::from_utf8_lossy(&res.stdout_data),
+            "stderr": String::from_utf8_lossy(&res.stderr_data),
+            "error": res.error,
+        }),
+    )
+    .await
+}
+
+struct TempMonitorSubGuard {
+    server: ServerPtr,
+    conn_inner: ConnInner,
+}
+
+impl Drop for TempMonitorSubGuard {
+    fn drop(&mut self) {
+        self.server.write().unwrap().remove_connection(&self.conn_inner);
+    }
+}
+
+async fn handle_web_desktop_screenshot(
+    stream: &mut TcpStream,
+    head: &ParsedHttpHead,
+    server: ServerPtr,
+) -> ResultType<()> {
+    let (displays, primary_idx) = super::display_service::update_get_sync_displays_on_login()
+        .await
+        .unwrap_or_else(|_| (Vec::new(), 0));
+    if displays.is_empty() {
+        return write_json_response(
+            stream,
+            503,
+            &[],
+            json!({ "error": "No online displays available" }),
+        )
+        .await;
+    }
+    let display_idx = head
+        .query
+        .get("display")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(primary_idx)
+        .min(displays.len() - 1);
+    let fmt = match head
+        .query
+        .get("format")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => ScreenshotFormat::SCREENSHOT_PNG,
+        _ => ScreenshotFormat::SCREENSHOT_JPEG,
+    };
+    let quality = head
+        .query
+        .get("quality")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(80)
+        .clamp(10, 100);
+    let max_width = head
+        .query
+        .get("max_width")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    let max_height = head
+        .query
+        .get("max_height")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+
+    let (tx_svc, mut rx_svc) = mpsc::unbounded_channel::<(tokio::time::Instant, Arc<Message>)>();
+    let (tx_vid, _rx_vid) = mpsc::unbounded_channel::<(tokio::time::Instant, Arc<Message>)>();
+    let conn_id = server.write().unwrap().get_new_id();
+    let conn_inner = ConnInner::new(conn_id, Some(tx_svc.clone()), Some(tx_vid));
+    {
+        let mut srv = server.write().unwrap();
+        srv.try_add_monitor_service(display_idx);
+        let noperms = vec![super::audio_service::NAME];
+        srv.add_monitor_connection(conn_inner.clone(), &noperms, display_idx);
+    }
+    let _sub_guard = TempMonitorSubGuard {
+        server: server.clone(),
+        conn_inner,
+    };
+
+    let sid = random_hex(8);
+    super::video_service::set_take_screenshot_with_options(
+        super::video_service::VideoSource::Monitor,
+        display_idx,
+        sid.clone(),
+        tx_svc,
+        super::video_service::ScreenshotOptions {
+            format: fmt,
+            quality,
+            max_width,
+            max_height,
+        },
+    );
+    super::video_service::refresh();
+    server.read().unwrap().set_video_service_opt(
+        Some((super::video_service::VideoSource::Monitor, display_idx)),
+        super::video_service::OPTION_REFRESH,
+        super::service::SERVICE_OPTION_VALUE_TRUE,
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            return write_json_response(
+                stream,
+                504,
+                &[],
+                json!({ "error": "Timed out capturing screenshot" }),
+            )
+            .await;
+        }
+        let Ok(Some((_, msg))) = tokio::time::timeout(rem, rx_svc.recv()).await else {
+            return write_json_response(
+                stream,
+                504,
+                &[],
+                json!({ "error": "Timed out capturing screenshot" }),
+            )
+            .await;
+        };
+        if let Some(message::Union::ScreenshotResponse(resp)) = &msg.union {
+            if resp.sid == sid {
+                if !resp.msg.is_empty() || resp.data.is_empty() {
+                    return write_json_response(
+                        stream,
+                        500,
+                        &[],
+                        json!({ "error": resp.msg }),
+                    )
+                    .await;
+                }
+                let mime = match resp.format.enum_value().unwrap_or(fmt) {
+                    ScreenshotFormat::SCREENSHOT_PNG => "image/png",
+                    ScreenshotFormat::SCREENSHOT_JPEG => "image/jpeg",
+                };
+                return write_http_response(
+                    stream,
+                    200,
+                    "OK",
+                    mime,
+                    &[
+                        ("X-Image-Width", resp.width.to_string()),
+                        ("X-Image-Height", resp.height.to_string()),
+                    ],
+                    &resp.data,
+                )
+                .await;
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2300,6 +2549,7 @@ async fn handle_websocket_upgrade(
     raw_buf: Vec<u8>,
     head: ParsedHttpHead,
     peer_ip: IpAddr,
+    local_ip: Option<IpAddr>,
     server: ServerPtr,
     epoch_rx: watch::Receiver<u64>,
 ) -> ResultType<()> {
@@ -2326,9 +2576,9 @@ async fn handle_websocket_upgrade(
     let ws = accept_async(prefixed).await?;
 
     if head.path == "/api/ws/terminal" {
-        run_web_terminal_ws(ws, head, peer_ip, epoch_rx).await
+        run_web_terminal_ws(ws, head, peer_ip, local_ip, epoch_rx).await
     } else {
-        run_web_desktop_ws(ws, head, peer_ip, server, epoch_rx).await
+        run_web_desktop_ws(ws, head, peer_ip, local_ip, server, epoch_rx).await
     }
 }
 
@@ -2357,6 +2607,7 @@ async fn run_web_terminal_ws(
     mut ws: hbb_common::tokio_tungstenite::WebSocketStream<PrefixedStream>,
     head: ParsedHttpHead,
     peer_ip: IpAddr,
+    local_ip: Option<IpAddr>,
     mut epoch_rx: watch::Receiver<u64>,
 ) -> ResultType<()> {
     let user_token = match super::connection::resolve_web_terminal_user_token().await {
@@ -2422,7 +2673,7 @@ async fn run_web_terminal_ws(
                 break;
             }
             _ = perm_ticker.tick() => {
-                if super::connection::check_ip_access_for_peer(peer_ip).is_err()
+                if super::connection::check_ip_access_for_peer_and_local(peer_ip, local_ip).is_err()
                     || !super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_TERMINAL)
                 {
                     let _ = ws.send(WsMessage::Text(
@@ -2678,6 +2929,7 @@ async fn run_web_desktop_ws(
     mut ws: hbb_common::tokio_tungstenite::WebSocketStream<PrefixedStream>,
     head: ParsedHttpHead,
     peer_ip: IpAddr,
+    local_ip: Option<IpAddr>,
     server: ServerPtr,
     mut epoch_rx: watch::Receiver<u64>,
 ) -> ResultType<()> {
@@ -2807,7 +3059,7 @@ async fn run_web_desktop_ws(
                 break;
             }
             _ = perm_ticker.tick() => {
-                if super::connection::check_ip_access_for_peer(peer_ip).is_err() {
+                if super::connection::check_ip_access_for_peer_and_local(peer_ip, local_ip).is_err() {
                     break;
                 }
                 let cur = current_desktop_permissions(session_view_only);

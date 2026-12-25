@@ -134,13 +134,33 @@ lazy_static::lazy_static! {
     pub static ref VIDEO_QOS: Arc<Mutex<VideoQoS>> = Default::default();
     pub static ref IS_UAC_RUNNING: Arc<Mutex<bool>> = Default::default();
     pub static ref IS_FOREGROUND_WINDOW_ELEVATED: Arc<Mutex<bool>> = Default::default();
-    static ref SCREENSHOTS: Mutex<HashMap<(VideoSource, usize), Screenshot>> = Default::default();
+    static ref SCREENSHOTS: Mutex<HashMap<(VideoSource, usize), Vec<Screenshot>>> = Default::default();
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenshotOptions {
+    pub format: ScreenshotFormat,
+    pub quality: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+impl Default for ScreenshotOptions {
+    fn default() -> Self {
+        Self {
+            format: ScreenshotFormat::SCREENSHOT_PNG,
+            quality: 0,
+            max_width: 0,
+            max_height: 0,
+        }
+    }
 }
 
 struct Screenshot {
     sid: String,
     tx: Sender,
     restore_vram: bool,
+    options: ScreenshotOptions,
 }
 
 #[inline]
@@ -826,49 +846,68 @@ fn run(vs: VideoService) -> ResultType<()> {
                 repeat_encode_counter = 0;
                 if frame.valid() {
                     let screenshot_key = (vs.source, display_idx);
-                    let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
-                    if let Some(mut screenshot) = screenshot {
-                        let restore_vram = screenshot.restore_vram;
-                        let (msg, w, h, data) = match &frame {
-                            scrap::Frame::PixelBuffer(f) => match get_rgba_from_pixelbuf(f) {
-                                Ok(rgba) => ("".to_owned(), f.width(), f.height(), rgba),
-                                Err(e) => {
-                                    let serr = e.to_string();
-                                    log::error!(
-                                        "Failed to convert the pix format into rgba, {}",
-                                        &serr
-                                    );
-                                    (format!("Convert pixfmt: {}", serr), 0, 0, vec![])
+                    let pending_screenshots = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
+                    if let Some(mut screenshots) = pending_screenshots {
+                        if !screenshots.is_empty() {
+                            let any_restore_vram = screenshots.iter().any(|s| s.restore_vram);
+                            match &frame {
+                                scrap::Frame::PixelBuffer(f) => {
+                                    let (msg, w, h, data) = match get_rgba_from_pixelbuf(f) {
+                                        Ok(rgba) => ("".to_owned(), f.width(), f.height(), rgba),
+                                        Err(e) => {
+                                            let serr = e.to_string();
+                                            log::error!(
+                                                "Failed to convert the pix format into rgba, {}",
+                                                &serr
+                                            );
+                                            (format!("Convert pixfmt: {}", serr), 0, 0, vec![])
+                                        }
+                                    };
+                                    let shared_rgba = Arc::new(data);
+                                    for sc in screenshots {
+                                        let msg_cloned = msg.clone();
+                                        let rgba_cloned = shared_rgba.clone();
+                                        std::thread::spawn(move || {
+                                            handle_screenshot(sc, msg_cloned, w, h, &rgba_cloned);
+                                        });
+                                    }
+                                    if any_restore_vram {
+                                        bail!("SWITCH");
+                                    }
                                 }
-                            },
-                            scrap::Frame::Texture(_) => {
-                                if restore_vram {
-                                    // Already set one time, just ignore to break infinite loop.
-                                    // Though it's unreachable, this branch is kept to avoid infinite loop.
-                                    (
-                                        "Please change codec and try again.".to_owned(),
-                                        0,
-                                        0,
-                                        vec![],
-                                    )
-                                } else {
-                                    #[cfg(all(windows, feature = "vram"))]
-                                    VRamEncoder::set_not_use(sp.name(), true);
-                                    screenshot.restore_vram = true;
-                                    SCREENSHOTS
-                                        .lock()
-                                        .unwrap()
-                                        .insert(screenshot_key, screenshot);
-                                    _raii.try_vram = false;
-                                    bail!("SWITCH");
+                                scrap::Frame::Texture(_) => {
+                                    if any_restore_vram {
+                                        let empty = Arc::new(Vec::<u8>::new());
+                                        for sc in screenshots {
+                                            let empty_c = empty.clone();
+                                            std::thread::spawn(move || {
+                                                handle_screenshot(
+                                                    sc,
+                                                    "Please change codec and try again.".to_owned(),
+                                                    0,
+                                                    0,
+                                                    &empty_c,
+                                                );
+                                            });
+                                        }
+                                        bail!("SWITCH");
+                                    } else {
+                                        #[cfg(all(windows, feature = "vram"))]
+                                        VRamEncoder::set_not_use(sp.name(), true);
+                                        for sc in &mut screenshots {
+                                            sc.restore_vram = true;
+                                        }
+                                        SCREENSHOTS
+                                            .lock()
+                                            .unwrap()
+                                            .entry(screenshot_key)
+                                            .or_default()
+                                            .extend(screenshots);
+                                        _raii.try_vram = false;
+                                        bail!("SWITCH");
+                                    }
                                 }
                             }
-                        };
-                        std::thread::spawn(move || {
-                            handle_screenshot(screenshot, msg, w, h, data);
-                        });
-                        if restore_vram {
-                            bail!("SWITCH");
                         }
                     }
 
@@ -1561,14 +1600,33 @@ fn check_qos(
 }
 
 pub fn set_take_screenshot(source: VideoSource, display_idx: usize, sid: String, tx: Sender) {
-    SCREENSHOTS.lock().unwrap().insert(
-        (source, display_idx),
-        Screenshot {
+    set_take_screenshot_with_options(
+        source,
+        display_idx,
+        sid,
+        tx,
+        ScreenshotOptions::default(),
+    );
+}
+
+pub fn set_take_screenshot_with_options(
+    source: VideoSource,
+    display_idx: usize,
+    sid: String,
+    tx: Sender,
+    options: ScreenshotOptions,
+) {
+    SCREENSHOTS
+        .lock()
+        .unwrap()
+        .entry((source, display_idx))
+        .or_default()
+        .push(Screenshot {
             sid,
             tx,
             restore_vram: false,
-        },
-    );
+            options,
+        });
 }
 
 // We need to this function, because the `stride` may be larger than `width * 4`.
@@ -1620,27 +1678,96 @@ fn get_rgba_from_pixelbuf<'a>(pixbuf: &scrap::PixelBuffer<'a>) -> ResultType<Vec
     }
 }
 
-fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, data: Vec<u8>) {
+pub fn encode_screenshot_payload(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+    options: ScreenshotOptions,
+) -> ResultType<(u32, u32, ScreenshotFormat, Vec<u8>)> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        bail!("Invalid RGBA buffer dimensions for screenshot");
+    }
+    let mut target_w = width as u32;
+    let mut target_h = height as u32;
+    if options.max_width > 0 && target_w > options.max_width {
+        let ratio = options.max_width as f64 / target_w as f64;
+        target_w = options.max_width.max(1);
+        target_h = ((target_h as f64 * ratio).round() as u32).max(1);
+    }
+    if options.max_height > 0 && target_h > options.max_height {
+        let ratio = options.max_height as f64 / target_h as f64;
+        target_h = options.max_height.max(1);
+        target_w = ((target_w as f64 * ratio).round() as u32).max(1);
+    }
+
+    let resized_storage: Option<Vec<u8>> =
+        if target_w != width as u32 || target_h != height as u32 {
+            let src_img = image::RgbaImage::from_raw(
+                width as u32,
+                height as u32,
+                rgba[..width * height * 4].to_vec(),
+            )
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("Failed to construct RgbaImage"))?;
+            let scaled = image::imageops::resize(
+                &src_img,
+                target_w,
+                target_h,
+                image::imageops::FilterType::Triangle,
+            );
+            Some(scaled.into_raw())
+        } else {
+            None
+        };
+    let active_rgba: &[u8] = resized_storage
+        .as_deref()
+        .unwrap_or(&rgba[..width * height * 4]);
+
+    match options.format {
+        ScreenshotFormat::SCREENSHOT_JPEG => {
+            let quality = if options.quality == 0 {
+                80
+            } else {
+                options.quality.clamp(10, 100) as u8
+            };
+            let pixel_count = (target_w as usize) * (target_h as usize);
+            let mut rgb = Vec::with_capacity(pixel_count * 3);
+            for px in active_rgba.chunks_exact(4) {
+                rgb.push(px[0]);
+                rgb.push(px[1]);
+                rgb.push(px[2]);
+            }
+            let mut jpg = Vec::with_capacity(pixel_count / 6);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, quality);
+            enc.encode(&rgb, target_w, target_h, image::ColorType::Rgb8)?;
+            Ok((target_w, target_h, ScreenshotFormat::SCREENSHOT_JPEG, jpg))
+        }
+        ScreenshotFormat::SCREENSHOT_PNG => {
+            let mut png = Vec::new();
+            let mut encoder =
+                repng::Options::smallest(target_w, target_h).build(&mut png)?;
+            encoder.write(active_rgba)?;
+            encoder.finish()?;
+            Ok((target_w, target_h, ScreenshotFormat::SCREENSHOT_PNG, png))
+        }
+    }
+}
+
+fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, data: &[u8]) {
     let mut response = ScreenshotResponse::new();
     response.sid = screenshot.sid;
     if msg.is_empty() {
         if data.is_empty() {
             response.msg = "Failed to take screenshot, please try again later.".to_owned();
         } else {
-            fn encode_png(width: usize, height: usize, rgba: Vec<u8>) -> ResultType<Vec<u8>> {
-                let mut png = Vec::new();
-                let mut encoder =
-                    repng::Options::smallest(width as _, height as _).build(&mut png)?;
-                encoder.write(&rgba)?;
-                encoder.finish()?;
-                Ok(png)
-            }
-            match encode_png(w as _, h as _, data) {
-                Ok(png) => {
-                    response.data = png.into();
+            match encode_screenshot_payload(w, h, data, screenshot.options) {
+                Ok((out_w, out_h, fmt, encoded)) => {
+                    response.width = out_w;
+                    response.height = out_h;
+                    response.format = fmt.into();
+                    response.data = encoded.into();
                 }
                 Err(e) => {
-                    response.msg = format!("Error encoding png: {}", e);
+                    response.msg = format!("Error encoding screenshot: {}", e);
                 }
             }
         }
@@ -1669,6 +1796,61 @@ mod tests {
         assert_eq!(
             super::get_rgba_from_pixelbuf(&buf).unwrap(),
             [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 132, 130, 132, 255]
+        );
+    }
+
+    #[test]
+    fn screenshot_jpeg_and_downscale_reduce_payload_size_cleanly() {
+        use base::message_proto::ScreenshotFormat;
+        let w = 640usize;
+        let h = 360usize;
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        let mut seed: u32 = 0x9E37_79B9;
+        for y in 0..h {
+            for x in 0..w {
+                // Smooth wallpaper gradient + subtle per-pixel micro-variation (defeats PNG Sub filter while DCT compresses ~15x)
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let jitter = ((seed >> 24) & 0x0F) as u8;
+                let r = (((x * 220) / w) as u8).saturating_add(jitter);
+                let g = (((y * 200) / h) as u8).saturating_add(jitter / 2);
+                let b = ((((x + y) * 180) / (w + h)) as u8).saturating_add(jitter);
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let (pw, ph, pfmt, png_bytes) = super::encode_screenshot_payload(
+            w,
+            h,
+            &rgba,
+            super::ScreenshotOptions {
+                format: ScreenshotFormat::SCREENSHOT_PNG,
+                quality: 0,
+                max_width: 0,
+                max_height: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!((pw, ph, pfmt), (640, 360, ScreenshotFormat::SCREENSHOT_PNG));
+        assert_eq!(&png_bytes[..4], &[0x89, b'P', b'N', b'G']);
+
+        let (jw, jh, jfmt, jpg_bytes) = super::encode_screenshot_payload(
+            w,
+            h,
+            &rgba,
+            super::ScreenshotOptions {
+                format: ScreenshotFormat::SCREENSHOT_JPEG,
+                quality: 75,
+                max_width: 320,
+                max_height: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!((jw, jh, jfmt), (320, 180, ScreenshotFormat::SCREENSHOT_JPEG));
+        assert_eq!(&jpg_bytes[..2], &[0xFF, 0xD8]);
+        assert!(
+            jpg_bytes.len() * 3 < png_bytes.len(),
+            "Expected downscaled JPEG ({}) << lossless PNG ({})",
+            jpg_bytes.len(),
+            png_bytes.len()
         );
     }
 

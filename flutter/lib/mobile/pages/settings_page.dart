@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/network_access_control.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
@@ -82,7 +83,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     for (final option in [kOptionIpBlacklist, kOptionWhitelist])
       option: ipListNotEmpty(option),
   };
-  var _onlyIdWhiteList = false;
   var _enableDirectIPAccess = false;
   var _enableRecordSession = false;
   var _enableHardwareCodec = false;
@@ -94,7 +94,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _directAccessPort = "";
   var _fingerprint = "";
   var _buildDate = "";
-  var _myId = "";
   var _autoDisconnectTimeout = "";
   var _hideServer = false;
   var _hideProxy = false;
@@ -117,7 +116,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         kOptionEnableAbr, bind.mainGetOptionSync(key: kOptionEnableAbr));
     _denyLANDiscovery = !option2bool(kOptionEnableLanDiscovery,
         bind.mainGetOptionSync(key: kOptionEnableLanDiscovery));
-    _onlyIdWhiteList = idWhitelistNotEmpty();
     _enableDirectIPAccess = option2bool(
         kOptionDirectServer, bind.mainGetOptionSync(key: kOptionDirectServer));
     _enableRecordSession = option2bool(kOptionEnableRecordSession,
@@ -223,12 +221,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       if (_buildDate != buildDate) {
         update = true;
         _buildDate = buildDate;
-      }
-
-      final myId = await bind.mainGetMyId();
-      if (_myId != myId) {
-        update = true;
-        _myId = myId;
       }
 
       if (update) {
@@ -382,6 +374,42 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 });
               },
       ),
+      if (isAndroid)
+        SettingsTile(
+          title: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(translate('Network access control')),
+                    Text(
+                      countBlockedNetworkRulesSync() == 0
+                          ? translate('Allowed for remote control')
+                          : '${countBlockedNetworkRulesSync()} · ${translate('Blacklisted (Disabled)')}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (countBlockedNetworkRulesSync() > 0)
+                const Icon(Icons.warning_amber_rounded,
+                        color: Color.fromARGB(255, 255, 204, 0))
+                    .marginOnly(left: 5),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+          onPressed: (ctx) async {
+            await showNetworkAccessControlDialog(
+              ctx,
+              enabled: !isOptionFixed(kOptionBlockedNetworks),
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            );
+            if (mounted) setState(() {});
+          },
+        ),
       for (final entry in _hasIpListEntries.entries)
         SettingsTile.switchTile(
           title: Row(children: [
@@ -910,15 +938,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     child: Text(_fingerprint),
                   ),
                   leading: Icon(Icons.fingerprint)),
-            SettingsTile(
-                onPressed: (context) => onCopyId(_myId),
-                title: Text(translate("ID")),
-                value: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text(_myId),
-                ),
-                leading: Icon(Icons.perm_identity)),
-
           ],
         ),
       ],

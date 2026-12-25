@@ -60,26 +60,26 @@ sequenceDiagram
 
     D->>T: tailscale status --json
     T-->>D: 返回在线节点 TailscaleIPs
-    D->>L: 广播 PeerDiscovery(ping, 含本机ID/主机名)
+    D->>L: 广播 PeerDiscovery(ping, 含主机名/平台)
     L-->>D: 回复 PeerDiscovery(pong)
-    D->>M: 单播 PeerDiscovery(ping, 含本机ID/主机名)
+    D->>M: 单播 PeerDiscovery(ping, 含主机名/平台)
     Note over M: 被动缓存桌面端 Tailscale IP 到 LanPeers
     M-->>D: 回复 PeerDiscovery(pong)
 ```
 
-- **局域网发现**：向各网卡发送 `255.255.255.255:28119` UDP 广播。
+- **局域网发现**：向各网卡发送 `255.255.255.255:28119` UDP 广播（被按网段拉黑的网络不会回复发现响应）。
 - **Tailscale 发现**：
   - 桌面端（Arch / macOS / Windows）自动检测并调用本机 `tailscale status --json`（Windows 下使用 `CREATE_NO_WINDOW` 避免弹窗），提取所有在线节点 IP 发起单播 UDP `ping`；
   - 任何端同时对 `LanPeers` 缓存与最近访问直连 IP 列表发起单播 `ping`；
-  - 收到合法 Tailscale `ping` 的被控端（包括受沙盒限制无法直接调用 CLI 的 Android 端）会自动记录对端元数据到 `LanPeers`，实现移动端双向发现。
+  - 收到合法 Tailscale `ping` 的被控端（包括受沙盒限制无法直接调用 CLI 的 Android 端）会自动记录对端元数据到 `LanPeers`，并在 UI 的「发现」卡片中直接展示优选直连 IP 与主机名（无随机数字 ID）。
 
 ### 2.4 主控端直连解析顺序（`src/client.rs`）
 
-当用户输入目标地址或点击节点卡片发起连接时，`Client::_start()` 按以下顺序纯点对点解析：
+`laoluandesk` 已彻底移除随机 9 位数字 ID 体系（纯数字输入会直接提示使用 IP 或主机名）。当用户输入目标地址或点击节点卡片发起连接时，`Client::_start()` 按以下顺序纯点对点解析：
 
 1. **直接 IP（IPv4 / IPv6，可带 `:port`）**：直连 `check_port(peer, direct_port)`；
 2. **显式 `主机:端口`**：直连该地址；
-3. **节点 ID 或主机名匹配 `LanPeers`**：提取该节点缓存的局域网/Tailscale IP 列表依次直连；若纯数字 ID 未命中或旧 IP 失效，自动触发一次快速 `lan::discover_async()` 后重试；
+3. **已发现节点 IP 或主机名匹配 `LanPeers`**：提取该节点缓存的同网段局域网 IP / Tailscale IP 列表按可达优先级依次直连；
 4. **裸主机名 / MagicDNS / mDNS（如 `cachyos-t3`、`mac.tailxxxx.ts.net`、`host.local`）**：拼接默认直连端口 `28118` 通过系统 DNS/MagicDNS 直连；
 5. 不再向任何公网服务器回退。
 
@@ -92,6 +92,17 @@ sequenceDiagram
 - **单端口 HTTP/1.1 + WebSocket 复用与默认主机管理页**：`web_admin.rs` 将完整离线单页前端（`src/server/web_admin_ui.html`，支持浏览器语言自动识别）与品牌图标直接编译进二进制，无需任何外网或 CDN。同一端口（默认 `28117`）同时承载 REST 管理与实时监控接口（`/api/host/info`、`/api/host/metrics`、带 `enable-remote-restart` 权限门禁与二次确认校验的 `/api/host/reboot`）、`/api/ws/terminal`（PTY 终端）与 `/api/ws/desktop`（Web VNC 桌面）。认证成功后默认进入「主机管理」页面展示 CPU / 内存 / 磁盘 I/O 与分区容量 / 网络吞吐四面板实时图表，仅在用户切入「远程桌面」标签页时按需订阅视频流。
 - **零冲突屏幕采集分流**：Web VNC 会话作为标准 `ConnInner` 订阅 `Server` 的 `video_service`（复用 Wayland DRM/PipeWire、X11 SHM、Windows DXGI/GDI、macOS ScreenCaptureKit 单线程采集器，避免多实例指针竞争），在无 Web 桌面订阅者时仅做一次 `AtomicUsize` 检查（零开销），有订阅者时按需异步编码 JPEG 帧推送至浏览器 `<canvas>`。
 - **输入注入与权限对齐**：通过独立输入工作线程调用 `input_service::handle_mouse` 与 `handle_key`（完整兼容 Wayland `uinput` 坐标重映射、X11、Windows、macOS），并在服务端逐帧校验主机 `access-mode`（`view` / `full` / `custom`）、`enable-keyboard`、`enable-clipboard`、`enable-terminal`、`enable-file-transfer` 以及前端会话级「只读观看 / 交互控制」状态。
+
+### 2.7 面向 AI Agent 的零新端口无头 CLI 与直封音视频子系统（`src/cli_agent.rs`、`src/server/terminal_exec.rs`）
+
+- **连接与安全 100% 复用**：`laoluandesk cli` 在 `core_main()` 初始化任何 GUI 或控制台日志之前拦截退出，完全复用 `28119/udp`（`discover`）与 `28118/tcp`（`status`、`exec`、`shell`、`screenshot`、`record`）以及现有的密码挑战响应、2FA、IP 黑白名单、防暴力破解与 `enable-terminal` 权限模型；当被控端开启 `28117/tcp` 网页管理时，还同步暴露 `POST /api/terminal/exec` 与 `GET /api/desktop/screenshot` 供无客户端容器调用。
+- **AI 友好的非交互执行（`ExecTerminal`）**：默认不分配交互式 PTY，注入非交互环境变量（`TERM=dumb`、`PAGER=cat`、`GIT_TERMINAL_PROMPT=0`），并发排空有界 `stdout`/`stderr` 管道防止死锁，超时通过进程组（Unix `process_group(0)` + `killpg` / Windows `taskkill /F /T`）完整回收子进程树。
+- **极致省流截屏与直封录屏**：`screenshot` 在被控端采集帧上直接完成等比降采样与 JPEG/PNG 编码再回传；`record` 通过 `DirectStreamRecorder`（`libs/scrap/src/common/record.rs`）直接将网络收到的 `VP9` / `AV1` / `H.265` / `H.264` 帧间差分 `EncodedVideoFrame` 裸包零解码、零重编码写入 `.webm` / `.mp4` 容器并重定基准 PTS 与精确时长。
+
+### 2.8 按网络网段精细访问控制子系统（`src/network_access.rs`）
+
+- **多网卡自动分类与 Tailscale 规范化**：基于 `default_net::get_interfaces()`（结合 Linux `/sys/class/net/<iface>/wireless` 识别）自动枚举活动的非回环网络接口，过滤容器内部虚桥（`docker*` / `br-*` / `veth*`），归类为有线网络（多网卡自动编号 `LAN 1` / `LAN 2`）、无线 Wi-Fi、Tailscale（将 `/32` TUN 掩码规范化为 `100.64.0.0/10` 并原子关联 `fd7a:115c:a1e0::/48` 双栈网段）与 VPN 网络，同时保留当前离线但已保存的拉黑规则供随时解除。
+- **全入口双端地址（`peer_ip` + `local_ip`）一致性拦截**：默认 `blocked-networks` 为空（全网络允许被远控）。当某条网络被拉黑（支持 `<iface>@<cidr>` 网卡级规则与 `<cidr>` 纯网段规则，兼容有线与 Wi-Fi 同处一个大网段时仅拉黑单一网卡的场景）时，在 `28118/tcp` P2P 接入与每秒存活巡检（`src/server/connection.rs`）、`28117/tcp` Web 控制台 HTTP 与 WebSocket 巡检（`src/server/web_admin.rs`）以及 `28119/udp` 局域网/Tailscale 发现响应与主动通告（`src/lan.rs`）三处统一同时校验对端源地址与本机接收网卡地址，即时阻断新连接并断开已拉黑网络上的存量被控会话。
 
 ## 3. 平台适配架构
 
@@ -133,7 +144,11 @@ sequenceDiagram
 | 路径 | 职责 |
 | --- | --- |
 | `src/rendezvous_mediator.rs` | 本地直连 TCP 服务端（`direct_server`）与生命周期管理 |
-| `src/lan.rs` | 局域网广播与 Tailscale 单播节点发现引擎 |
+| `src/lan.rs` | 局域网广播与 Tailscale 单播节点发现引擎（优选直连 IP 映射，无随机 ID） |
+| `src/network_access.rs` | 按已连接网络（有线 LAN 1/2、Wi-Fi、Tailscale、VPN）开放/拉黑访问控制引擎 |
+| `src/cli_agent.rs` / `src/server/terminal_exec.rs` | 零新端口 AI Agent 无头 CLI（发现、探测、非交互执行、省流截屏、直封录屏） |
+| `src/server/web_admin.rs` | 内置离线网页管理控制台（实时监控曲线、二次确认重启、网页终端、Web VNC） |
+| `src/updater.rs` | 基于 GitHub Releases 的 SHA-256 校验后台自动更新子系统 |
 | `src/client.rs` | 主控端会话连接、直连解析、P2P 在线探测与音视频解码循环 |
 | `src/server/` | 被控端屏幕采集、编码、输入转发、音频与终端服务 |
 | `src/flutter.rs` / `src/flutter_ffi.rs` | C 入口符号与 `flutter_rust_bridge` FFI 接口定义 |

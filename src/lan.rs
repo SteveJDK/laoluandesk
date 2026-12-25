@@ -128,6 +128,71 @@ pub(super) fn start_listening() -> ResultType<()> {
     listen_loop(socket)
 }
 
+pub(crate) fn local_discovery_node_key() -> String {
+    use hbb_common::sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(hbb_common::get_uuid());
+    hasher.update(b":");
+    hasher.update(crate::whoami_hostname().as_bytes());
+    let digest = hasher.finalize();
+    format!("node-{}", hex::encode(&digest[..8]))
+}
+
+pub(crate) fn preferred_discovery_peer_address(peer: &config::DiscoveryPeer) -> String {
+    #[cfg(not(target_os = "ios"))]
+    let local_v4_nets: Vec<(u32, u32)> = default_net::get_interfaces()
+        .into_iter()
+        .flat_map(|iface| iface.ipv4)
+        .filter_map(|net| {
+            let mask = u32::from(net.netmask);
+            if mask != 0 && !net.addr.is_loopback() {
+                Some((u32::from(net.addr) & mask, mask))
+            } else {
+                None
+            }
+        })
+        .collect();
+    #[cfg(target_os = "ios")]
+    let local_v4_nets: Vec<(u32, u32)> = Vec::new();
+
+    let ip_rank = |ip_str: &str| -> u8 {
+        match ip_str.parse::<IpAddr>() {
+            Ok(IpAddr::V4(v4)) => {
+                if matches!(v4.octets(), [100, 64..=127, ..]) {
+                    1
+                } else {
+                    let addr_u32 = u32::from(v4);
+                    let same_subnet = local_v4_nets
+                        .iter()
+                        .any(|(net, mask)| (addr_u32 & *mask) == *net);
+                    if same_subnet || (cfg!(target_os = "ios") && v4.is_private()) {
+                        0
+                    } else {
+                        2
+                    }
+                }
+            }
+            Ok(IpAddr::V6(_)) => 3,
+            Err(_) => 4,
+        }
+    };
+
+    let mut ips: Vec<String> = peer
+        .ip_mac
+        .keys()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .collect();
+    ips.sort_by(|a, b| ip_rank(a).cmp(&ip_rank(b)).then_with(|| a.cmp(b)));
+    ips.into_iter().next().unwrap_or_else(|| {
+        if !peer.hostname.trim().is_empty() && peer.hostname != "unknown" {
+            peer.hostname.trim().to_owned()
+        } else {
+            String::new()
+        }
+    })
+}
+
 fn build_self_peer_discovery(cmd: &str, peer_addr: Option<&SocketAddr>) -> PeerDiscovery {
     #[cfg(not(target_os = "ios"))]
     let self_mac = peer_addr
@@ -150,7 +215,7 @@ fn build_self_peer_discovery(cmd: &str, peer_addr: Option<&SocketAddr>) -> PeerD
     PeerDiscovery {
         cmd: cmd.to_owned(),
         mac: self_mac,
-        id: Config::get_id(),
+        id: local_discovery_node_key(),
         hostname,
         username: crate::platform::get_active_username(),
         platform,
@@ -191,8 +256,8 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
             }
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
                 if let Some(rendezvous_message::Union::PeerDiscovery(p)) = msg_in.union {
-                    let id = Config::get_id();
-                    if !p.id.is_empty() && p.id == id {
+                    let self_key = local_discovery_node_key();
+                    if !p.id.is_empty() && (p.id == self_key || p.id == Config::get_id()) {
                         continue;
                     }
                     match p.cmd.as_str() {
@@ -200,18 +265,27 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
                             upsert_discovered_peer(sender_ip, &p);
                             if is_discovery_enabled() && is_server_active() {
                                 let peer_addr = SocketAddr::new(sender_ip, get_broadcast_port());
-                                let mut msg_out = Message::new();
-                                msg_out.set_peer_discovery(build_self_peer_discovery(
-                                    "pong",
-                                    Some(&peer_addr),
-                                ));
-                                if let Ok(bytes) = msg_out.write_to_bytes() {
-                                    let reply_dst = if addr.is_ipv6() && peer_addr.is_ipv4() {
-                                        SocketAddr::new(addr.ip(), get_broadcast_port())
-                                    } else {
-                                        peer_addr
-                                    };
-                                    let _ = socket.send_to(&bytes, reply_dst);
+                                let local_ip = get_ipaddr_by_peer(&peer_addr);
+                                let blocked_nets =
+                                    Config::get_option(base::config::keys::OPTION_BLOCKED_NETWORKS);
+                                if !crate::network_access::is_network_access_blocked(
+                                    sender_ip,
+                                    local_ip,
+                                    &blocked_nets,
+                                ) {
+                                    let mut msg_out = Message::new();
+                                    msg_out.set_peer_discovery(build_self_peer_discovery(
+                                        "pong",
+                                        Some(&peer_addr),
+                                    ));
+                                    if let Ok(bytes) = msg_out.write_to_bytes() {
+                                        let reply_dst = if addr.is_ipv6() && peer_addr.is_ipv4() {
+                                            SocketAddr::new(addr.ip(), get_broadcast_port())
+                                        } else {
+                                            peer_addr
+                                        };
+                                        let _ = socket.send_to(&bytes, reply_dst);
+                                    }
                                 }
                             }
                         }
@@ -221,13 +295,22 @@ fn listen_loop(socket: std::net::UdpSocket) -> ResultType<()> {
                         "ping" => {
                             if is_discovery_enabled() && is_server_active() {
                                 let peer_addr = SocketAddr::new(sender_ip, addr.port());
-                                let mut msg_out = Message::new();
-                                msg_out.set_peer_discovery(build_self_peer_discovery(
-                                    "pong",
-                                    Some(&peer_addr),
-                                ));
-                                if let Ok(bytes) = msg_out.write_to_bytes() {
-                                    let _ = socket.send_to(&bytes, addr);
+                                let local_ip = get_ipaddr_by_peer(&peer_addr);
+                                let blocked_nets =
+                                    Config::get_option(base::config::keys::OPTION_BLOCKED_NETWORKS);
+                                if !crate::network_access::is_network_access_blocked(
+                                    sender_ip,
+                                    local_ip,
+                                    &blocked_nets,
+                                ) {
+                                    let mut msg_out = Message::new();
+                                    msg_out.set_peer_discovery(build_self_peer_discovery(
+                                        "pong",
+                                        Some(&peer_addr),
+                                    ));
+                                    if let Ok(bytes) = msg_out.write_to_bytes() {
+                                        let _ = socket.send_to(&bytes, addr);
+                                    }
                                 }
                             }
                         }
@@ -320,6 +403,11 @@ fn upsert_discovered_peer(sender_ip: IpAddr, p: &PeerDiscovery) {
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn send_tailscale_announcements() {
     if !is_discovery_enabled() || !is_server_active() {
+        return;
+    }
+    if crate::network_access::is_tailscale_blocked(&Config::get_option(
+        base::config::keys::OPTION_BLOCKED_NETWORKS,
+    )) {
         return;
     }
     let mut local_ips = std::collections::HashSet::new();
@@ -438,7 +526,11 @@ pub fn send_wol(id: String) {
     #[cfg(not(target_os = "ios"))]
     let interfaces = default_net::get_interfaces();
     for peer in &config::LanPeers::load().peers {
-        if peer.id == id {
+        if peer.id == id
+            || peer.ip_mac.contains_key(&id)
+            || preferred_discovery_peer_address(peer) == id
+            || (!peer.hostname.is_empty() && peer.hostname.eq_ignore_ascii_case(&id))
+        {
             for (_, mac) in peer.ip_mac.iter() {
                 if let Ok(mac_addr) = mac.parse() {
                     #[cfg(not(target_os = "ios"))]
@@ -666,7 +758,7 @@ fn send_query(broadcast: &BroadcastSockets, cached: &[config::DiscoveryPeer]) ->
     }
 
     let mut msg_out = Message::new();
-    let id = Config::get_id();
+    let id = local_discovery_node_key();
     let mut hostname = crate::whoami_hostname();
     if hostname == "localhost" {
         hostname = "unknown".to_owned();
@@ -730,7 +822,8 @@ fn wait_response(
         .ok()
         .map(|addr| normalize_ip(addr.ip()))
         .filter(|ip| !ip.is_unspecified());
-    let self_id = Config::get_id();
+    let self_key = local_discovery_node_key();
+    let legacy_self_id = Config::get_id();
 
     socket.set_read_timeout(timeout)?;
     while scan.is_open() {
@@ -743,7 +836,7 @@ fn wait_response(
                             if !discovery::valid_peer(&p) {
                                 continue;
                             }
-                            if !p.id.is_empty() && p.id == self_id {
+                            if !p.id.is_empty() && (p.id == self_key || p.id == legacy_self_id) {
                                 continue;
                             }
                             let sender_ip = normalize_ip(addr.ip());

@@ -1487,6 +1487,12 @@ fn peer_config_path_ready() -> bool {
     }
 }
 
+#[inline]
+fn is_legacy_numeric_random_id(id: &str) -> bool {
+    let t = id.trim();
+    !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())
+}
+
 fn load_recent_peers(
     vec_id_modified_time_path: &Vec<(String, SystemTime, std::path::PathBuf)>,
     to_end: bool,
@@ -1499,9 +1505,11 @@ fn load_recent_peers(
         None
     };
     let mut peers_next = PeerConfig::batch_peers(vec_id_modified_time_path, from, to);
-    // There may be less peers than the batch size.
-    // But no need to consider this case, because it is a rare case.
-    let peers = peers_next.0.drain(..).map(|(id, _, p)| peer_to_map(id, p));
+    let peers = peers_next
+        .0
+        .drain(..)
+        .filter(|(id, _, _)| !is_legacy_numeric_random_id(id))
+        .map(|(id, _, p)| peer_to_map(id, p));
     all_peers.extend(peers);
     peers_next.1
 }
@@ -1569,6 +1577,7 @@ pub fn main_load_recent_peers_for_ab(filter: String) -> String {
     if peer_config_path_ready() {
         let peers: Vec<HashMap<&str, String>> = PeerConfig::peers(id_filters)
             .drain(..)
+            .filter(|(id, _, _)| !is_legacy_numeric_random_id(id))
             .map(|(id, _, p)| peer_to_map(id, p))
             .collect();
         return serde_json::ser::to_string(&peers).unwrap_or("".to_owned());
@@ -1585,15 +1594,24 @@ pub fn main_load_fav_peers() {
         );
     };
     if peer_config_path_ready() {
-        let favs = get_fav();
-        let mut recent = PeerConfig::peers(Some(favs.clone()));
+        let favs: Vec<String> = get_fav()
+            .into_iter()
+            .filter(|id| !is_legacy_numeric_random_id(id))
+            .collect();
+        let mut recent: Vec<_> = PeerConfig::peers(Some(favs.clone()))
+            .into_iter()
+            .filter(|(id, _, _)| !is_legacy_numeric_random_id(id))
+            .collect();
         let mut lan = config::LanPeers::load()
             .peers
             .iter()
-            .filter(|d| favs.contains(&d.id) && recent.iter().all(|r| r.0 != d.id))
-            .map(|d| {
-                (
-                    d.id.clone(),
+            .filter_map(|d| {
+                let addr = crate::lan::preferred_discovery_peer_address(d);
+                if addr.is_empty() || !favs.contains(&addr) || recent.iter().any(|r| r.0 == addr) {
+                    return None;
+                }
+                Some((
+                    addr,
                     SystemTime::UNIX_EPOCH,
                     PeerConfig {
                         info: PeerInfoSerde {
@@ -1603,7 +1621,7 @@ pub fn main_load_fav_peers() {
                         },
                         ..Default::default()
                     },
-                )
+                ))
             })
             .collect();
         recent.append(&mut lan);
@@ -1821,7 +1839,13 @@ pub fn get_voice_call_input_device(_is_cm: bool) -> String {
 }
 
 pub fn main_get_last_remote_id() -> String {
-    LocalConfig::get_remote_id()
+    let last = LocalConfig::get_remote_id();
+    if is_legacy_numeric_random_id(&last) {
+        LocalConfig::set_remote_id("");
+        String::new()
+    } else {
+        last
+    }
 }
 
 pub fn main_get_software_update_url() {
@@ -2824,6 +2848,24 @@ pub fn main_get_common(key: String) -> String {
         return ui_interface::is_local_permanent_password_set().to_string();
     } else if key == "mobile-update-status" {
         return crate::updater::get_mobile_update_status_json();
+    } else if key == "detected-networks-json" {
+        let blocked = ui_interface::get_option(keys::OPTION_BLOCKED_NETWORKS.to_owned());
+        return crate::network_access::detect_connected_networks_json(&blocked);
+    } else if let Some(payload) = key.strip_prefix("toggle-blocked-network:") {
+        #[derive(serde_derive::Deserialize)]
+        struct ToggleReq {
+            rule: String,
+            blocked: bool,
+        }
+        if let Ok(req) = serde_json::from_str::<ToggleReq>(payload) {
+            let current = ui_interface::get_option(keys::OPTION_BLOCKED_NETWORKS.to_owned());
+            return crate::network_access::toggle_blocked_network_csv(
+                &current,
+                &req.rule,
+                req.blocked,
+            );
+        }
+        return ui_interface::get_option(keys::OPTION_BLOCKED_NETWORKS.to_owned());
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");

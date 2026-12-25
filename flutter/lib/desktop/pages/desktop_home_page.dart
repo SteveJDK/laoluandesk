@@ -91,9 +91,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: loadLogo(),
       ),
       buildTip(context),
-      if (!isOutgoingOnly) buildIDBoard(context),
-      if (!isOutgoingOnly) buildPasswordBoard(context),
       if (!isOutgoingOnly) buildDirectIPBoard(context),
+      if (!isOutgoingOnly) buildPasswordBoard(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -187,74 +186,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  buildIDBoard(BuildContext context) {
-    final model = gFFI.serverModel;
-    return Container(
-      margin: const EdgeInsets.only(left: 20, right: 11),
-      height: 57,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
-        children: [
-          Container(
-            width: 2,
-            decoration: const BoxDecoration(color: MyTheme.accent),
-          ).marginOnly(top: 5),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(left: 7),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    height: 25,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          translate("ID"),
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .titleLarge
-                                  ?.color
-                                  ?.withOpacity(0.5)),
-                        ).marginOnly(top: 5),
-                        buildPopupMenu(context)
-                      ],
-                    ),
-                  ),
-                  Flexible(
-                    child: GestureDetector(
-                      onDoubleTap: () {
-                        Clipboard.setData(
-                            ClipboardData(text: model.serverId.text));
-                        showToast(translate("Copied"));
-                      },
-                      child: TextFormField(
-                        controller: model.serverId,
-                        readOnly: true,
-                        decoration: InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.only(top: 10, bottom: 10),
-                        ),
-                        style: TextStyle(
-                          fontSize: 22,
-                        ),
-                      ).workaroundFreezeLinuxMint(),
-                    ),
-                  )
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget buildPopupMenu(BuildContext context) {
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     RxBool hover = false.obs;
@@ -283,49 +214,74 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget buildDirectIPBoard(BuildContext context) {
     final textColor = Theme.of(context).textTheme.titleLarge?.color;
     final directPort = bind.mainGetOptionSync(key: kOptionDirectAccessPort);
+    final portLabel = directPort.trim().isEmpty ? '28118' : directPort.trim();
     return FutureBuilder<List<DirectEndpoint>>(
       future: listDirectP2PEndpoints(configuredPort: directPort),
       builder: (context, snapshot) {
         final eps = snapshot.data ?? const <DirectEndpoint>[];
-        if (eps.isEmpty) return const SizedBox.shrink();
+        final rowsCount = eps.isEmpty ? 1 : eps.length;
         return Container(
-          margin: const EdgeInsets.only(left: 20.0, right: 12, top: 4, bottom: 10),
+          margin: const EdgeInsets.only(left: 20.0, right: 11, top: 4, bottom: 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 width: 2,
-                height: 24.0 + eps.length * 22.0,
+                height: 28.0 + rowsCount * 22.0,
                 decoration: const BoxDecoration(color: MyTheme.accent),
-              ),
+              ).marginOnly(top: 4),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(left: 7),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      AutoSizeText(
-                        translate("Direct IP Access"),
-                        style: TextStyle(
-                            fontSize: 13, color: textColor?.withOpacity(0.5)),
-                        maxLines: 1,
-                      ),
-                      const SizedBox(height: 4),
-                      ...eps.map((ep) => InkWell(
-                            onTap: () {
-                              Clipboard.setData(
-                                  ClipboardData(text: ep.addressWithPort));
-                              showToast(translate("Copied"));
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
+                      SizedBox(
+                        height: 26,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
                               child: AutoSizeText(
-                                '${ep.label}: ${ep.addressWithPort}',
-                                style: const TextStyle(fontSize: 12.5),
+                                translate("Direct IP Access"),
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: textColor?.withOpacity(0.5)),
                                 maxLines: 1,
                               ),
                             ),
-                          )),
+                            buildPopupMenu(context),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      if (eps.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: AutoSizeText(
+                            '${Platform.localHostname}:$portLabel',
+                            style: const TextStyle(fontSize: 13),
+                            maxLines: 1,
+                          ),
+                        )
+                      else
+                        ...eps.map((ep) => InkWell(
+                              onTap: () {
+                                Clipboard.setData(
+                                    ClipboardData(text: ep.addressWithPort));
+                                showToast(translate("Copied"));
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: AutoSizeText(
+                                  '${ep.label}: ${ep.addressWithPort}',
+                                  style: const TextStyle(
+                                      fontSize: 13, fontWeight: FontWeight.w500),
+                                  maxLines: 1,
+                                ),
+                              ),
+                            )),
                     ],
                   ),
                 ),
@@ -471,7 +427,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           ),
           if (!isOutgoingOnly)
             Text(
-              translate("desk_tip"),
+              translate("direct_desk_tip"),
               overflow: TextOverflow.clip,
               style: Theme.of(context).textTheme.bodySmall,
             ),

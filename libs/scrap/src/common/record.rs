@@ -435,6 +435,298 @@ impl Drop for HwRecorder {
     }
 }
 
+/// Statistics returned by [`DirectStreamRecorder`] when finalizing a zero-re-encode stream recording.
+#[derive(Debug, Clone, Default)]
+pub struct DirectRecordStats {
+    pub codec: String,
+    pub container: String,
+    pub width: usize,
+    pub height: usize,
+    pub frames_written: usize,
+    pub keyframes_written: usize,
+    pub video_payload_bytes: u64,
+    pub last_pts_ms: u64,
+}
+
+enum DirectMuxBackend {
+    Webm {
+        vt: VideoTrack,
+        webm: Option<Segment<Writer<File>>>,
+    },
+    #[cfg(feature = "hwcodec")]
+    Mp4 {
+        muxer: Option<Muxer>,
+    },
+}
+
+/// Zero-decode, zero-re-encode direct stream recorder for headless CLI screen recording.
+///
+/// Writes already-compressed inter-frame delta packets (`VP8` / `VP9` / `AV1` -> `.webm`,
+/// `H264` / `H265` -> `.mp4`) directly to the caller's target file path, rebasing PTS relative
+/// to the first keyframe so recordings always begin at `00:00.000` and preserve exact duration
+/// even when VFR static-screen suppression transmits zero frames during idle periods.
+pub struct DirectStreamRecorder {
+    output_path: PathBuf,
+    backend: Option<DirectMuxBackend>,
+    format: Option<CodecFormat>,
+    base_pts_ms: Option<i64>,
+    base_instant: Option<Instant>,
+    last_rel_pts_ms: u64,
+    stats: DirectRecordStats,
+    finalized: bool,
+}
+
+impl DirectStreamRecorder {
+    pub fn new(output_path: PathBuf) -> Self {
+        Self {
+            output_path,
+            backend: None,
+            format: None,
+            base_pts_ms: None,
+            base_instant: None,
+            last_rel_pts_ms: 0,
+            stats: DirectRecordStats::default(),
+            finalized: false,
+        }
+    }
+
+    pub fn stats(&self) -> &DirectRecordStats {
+        &self.stats
+    }
+
+    pub fn has_keyframe(&self) -> bool {
+        self.stats.keyframes_written > 0
+    }
+
+    fn init_backend(&mut self, w: usize, h: usize, format: CodecFormat) -> ResultType<()> {
+        if let Some(parent) = self.output_path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let filename_str = self.output_path.to_string_lossy().into_owned();
+        let (backend, container) = match format {
+            CodecFormat::VP8 | CodecFormat::VP9 | CodecFormat::AV1 => {
+                let out = File::create(&self.output_path)?;
+                let mut webm = match mux::Segment::new(mux::Writer::new(out)) {
+                    Some(v) => v,
+                    None => bail!("Failed to create WebM muxer for {}", filename_str),
+                };
+                let codec_id = if format == CodecFormat::VP9 {
+                    mux::VideoCodecId::VP9
+                } else if format == CodecFormat::VP8 {
+                    mux::VideoCodecId::VP8
+                } else {
+                    mux::VideoCodecId::AV1
+                };
+                let vt = webm.add_video_track(w as _, h as _, None, codec_id);
+                if format == CodecFormat::AV1 {
+                    let codec_private = vec![0, 0, 0, 0];
+                    if !webm.set_codec_private(vt.track_number(), &codec_private) {
+                        bail!("Failed to set AV1 codec private header");
+                    }
+                }
+                (
+                    DirectMuxBackend::Webm {
+                        vt,
+                        webm: Some(webm),
+                    },
+                    "webm",
+                )
+            }
+            #[cfg(feature = "hwcodec")]
+            CodecFormat::H264 | CodecFormat::H265 => {
+                let muxer = Muxer::new(MuxContext {
+                    filename: filename_str,
+                    width: w,
+                    height: h,
+                    is265: format == CodecFormat::H265,
+                    framerate: crate::hwcodec::DEFAULT_FPS as _,
+                })
+                .map_err(|_| anyhow!("Failed to create MP4 hardware muxer"))?;
+                (
+                    DirectMuxBackend::Mp4 { muxer: Some(muxer) },
+                    "mp4",
+                )
+            }
+            _ => bail!("Unsupported video codec for direct recording: {:?}", format),
+        };
+        self.backend = Some(backend);
+        self.format = Some(format);
+        self.stats.codec = format.to_string();
+        self.stats.container = container.to_owned();
+        self.stats.width = w;
+        self.stats.height = h;
+        Ok(())
+    }
+
+    fn write_encoded_packet(
+        &mut self,
+        f: &EncodedVideoFrame,
+        w: usize,
+        h: usize,
+        format: CodecFormat,
+    ) -> ResultType<bool> {
+        if self.backend.is_none() {
+            if !f.key {
+                // Must start stream recording on a keyframe
+                return Ok(false);
+            }
+            self.init_backend(w, h, format)?;
+            self.base_pts_ms = Some(f.pts);
+            self.base_instant = Some(Instant::now());
+            self.last_rel_pts_ms = 0;
+        } else if self.format != Some(format) || self.stats.width != w || self.stats.height != h {
+            bail!(
+                "Stream codec/resolution changed mid-recording ({:?} {}x{} -> {:?} {}x{})",
+                self.format,
+                self.stats.width,
+                self.stats.height,
+                format,
+                w,
+                h
+            );
+        }
+
+        let rel_pts_ms = if self.stats.frames_written == 0 {
+            0
+        } else {
+            let from_pts = self
+                .base_pts_ms
+                .map(|base| f.pts.saturating_sub(base))
+                .unwrap_or(0);
+            let candidate = if from_pts > 0 {
+                from_pts as u64
+            } else {
+                self.base_instant
+                    .map(|t| t.elapsed().as_millis() as u64)
+                    .unwrap_or(self.last_rel_pts_ms + 1)
+            };
+            if candidate <= self.last_rel_pts_ms {
+                self.last_rel_pts_ms + 1
+            } else {
+                candidate
+            }
+        };
+
+        let wrote = match self.backend.as_mut() {
+            Some(DirectMuxBackend::Webm { vt, .. }) => {
+                vt.add_frame(&f.data, rel_pts_ms * 1_000_000, f.key)
+            }
+            #[cfg(feature = "hwcodec")]
+            Some(DirectMuxBackend::Mp4 { muxer }) => muxer
+                .as_mut()
+                .map(|m| m.write_video(&f.data, f.key).is_ok())
+                .unwrap_or(false),
+            None => false,
+        };
+
+        if wrote {
+            self.last_rel_pts_ms = rel_pts_ms;
+            self.stats.last_pts_ms = rel_pts_ms;
+            self.stats.frames_written += 1;
+            if f.key {
+                self.stats.keyframes_written += 1;
+            }
+            self.stats.video_payload_bytes = self
+                .stats
+                .video_payload_bytes
+                .saturating_add(f.data.len() as u64);
+        }
+        Ok(wrote)
+    }
+
+    pub fn write_video_frame(
+        &mut self,
+        frame: &video_frame::Union,
+        w: usize,
+        h: usize,
+    ) -> ResultType<usize> {
+        let format = CodecFormat::from(frame);
+        if format == CodecFormat::Unknown {
+            bail!("Unknown video frame codec");
+        }
+        let mut count = 0usize;
+        match frame {
+            video_frame::Union::Vp8s(vp8s) => {
+                for f in vp8s.frames.iter() {
+                    if self.write_encoded_packet(f, w, h, format)? {
+                        count += 1;
+                    }
+                }
+            }
+            video_frame::Union::Vp9s(vp9s) => {
+                for f in vp9s.frames.iter() {
+                    if self.write_encoded_packet(f, w, h, format)? {
+                        count += 1;
+                    }
+                }
+            }
+            video_frame::Union::Av1s(av1s) => {
+                for f in av1s.frames.iter() {
+                    if self.write_encoded_packet(f, w, h, format)? {
+                        count += 1;
+                    }
+                }
+            }
+            #[cfg(feature = "hwcodec")]
+            video_frame::Union::H264s(h264s) => {
+                for f in h264s.frames.iter() {
+                    if self.write_encoded_packet(f, w, h, format)? {
+                        count += 1;
+                    }
+                }
+            }
+            #[cfg(feature = "hwcodec")]
+            video_frame::Union::H265s(h265s) => {
+                for f in h265s.frames.iter() {
+                    if self.write_encoded_packet(f, w, h, format)? {
+                        count += 1;
+                    }
+                }
+            }
+            _ => bail!("Unsupported frame union variant for direct recording"),
+        }
+        Ok(count)
+    }
+
+    pub fn finalize(&mut self, target_duration_ms: Option<u64>) -> ResultType<DirectRecordStats> {
+        if self.finalized {
+            return Ok(self.stats.clone());
+        }
+        self.finalized = true;
+        match self.backend.take() {
+            Some(DirectMuxBackend::Webm { mut webm, .. }) => {
+                if let Some(seg) = webm.take() {
+                    let dur = target_duration_ms
+                        .map(|d| d.max(self.last_rel_pts_ms.saturating_add(33)))
+                        .or_else(|| Some(self.last_rel_pts_ms.saturating_add(33)));
+                    if !seg.finalize(dur) {
+                        bail!("Failed to finalize WebM segment");
+                    }
+                }
+            }
+            #[cfg(feature = "hwcodec")]
+            Some(DirectMuxBackend::Mp4 { mut muxer }) => {
+                if let Some(mut m) = muxer.take() {
+                    m.write_tail()
+                        .map_err(|_| anyhow!("Failed to finalize MP4 trailer"))?;
+                }
+            }
+            None => bail!("No video keyframe was received during the recording window"),
+        }
+        Ok(self.stats.clone())
+    }
+}
+
+impl Drop for DirectStreamRecorder {
+    fn drop(&mut self) {
+        if !self.finalized && self.backend.is_some() {
+            let _ = self.finalize(None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::sanitize_filename_component;
