@@ -185,7 +185,32 @@ fn unsafe_is_can_screen_recording(prompt: bool) -> bool {
     // but also some said it has bug on 10.16, so we just use it on 11.0.
     unsafe {
         if CanUseNewApiForScreenCaptureCheck() == YES {
-            return IsCanScreenRecording(if prompt { YES } else { NO }) == YES;
+            if IsCanScreenRecording(NO) == YES {
+                return true;
+            }
+            if !prompt {
+                return false;
+            }
+            lazy_static::lazy_static! {
+                static ref LAST_SCREEN_RECORDING_PROMPT: std::sync::Mutex<Option<std::time::Instant>> =
+                    std::sync::Mutex::new(None);
+            }
+            let mut guard = LAST_SCREEN_RECORDING_PROMPT.lock().unwrap();
+            if let Some(prev) = *guard {
+                if prev.elapsed() < std::time::Duration::from_secs(3) {
+                    return false;
+                }
+            }
+            *guard = Some(std::time::Instant::now());
+            drop(guard);
+
+            // Ad-hoc signed updates change binary CDHash; clear any stale mismatched TCC record
+            // before explicitly requesting access so macOS registers the current binary cleanly.
+            let bundle_id = get_bundle_id().unwrap_or_else(|| "com.laoluandesk.app".to_owned());
+            let _ = std::process::Command::new("tccutil")
+                .args(["reset", "ScreenCapture", &bundle_id])
+                .status();
+            return IsCanScreenRecording(YES) == YES;
         }
     }
     let mut can_record_screen: bool = false;

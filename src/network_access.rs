@@ -524,6 +524,9 @@ pub fn collect_live_iface_networks() -> Vec<DetectedIfaceNetwork> {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "ios")))]
+    supplement_unix_ifaddrs(&mut results);
+
     results.sort_by(|a, b| {
         kind_rank(&a.kind)
             .cmp(&kind_rank(&b.kind))
@@ -531,6 +534,174 @@ pub fn collect_live_iface_networks() -> Vec<DetectedIfaceNetwork> {
             .then_with(|| a.cidr.cmp(&b.cidr))
     });
     results
+}
+
+#[cfg(all(unix, not(target_os = "ios")))]
+fn supplement_unix_ifaddrs(results: &mut Vec<DetectedIfaceNetwork>) {
+    use hbb_common::libc;
+    use std::ffi::CStr;
+
+    #[derive(Default)]
+    struct RawUnixIface {
+        v4: Vec<(Ipv4Addr, u8)>,
+        v6: Vec<Ipv6Addr>,
+    }
+
+    let mut raw_map: HashMap<String, RawUnixIface> = HashMap::new();
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) != 0 || ifap.is_null() {
+            return;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            cur = ifa.ifa_next;
+            let flags = ifa.ifa_flags as i32;
+            if (flags & libc::IFF_UP) == 0 || (flags & libc::IFF_LOOPBACK) != 0 {
+                continue;
+            }
+            if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
+                continue;
+            }
+            let Ok(name_str) = CStr::from_ptr(ifa.ifa_name).to_str() else {
+                continue;
+            };
+            if is_container_bridge_name(name_str) {
+                continue;
+            }
+            let family = (*ifa.ifa_addr).sa_family as i32;
+            if family == libc::AF_INET {
+                let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                let ip4 = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if ip4.is_loopback() || ip4.is_unspecified() || ip4.is_link_local() {
+                    continue;
+                }
+                let prefix = if !ifa.ifa_netmask.is_null()
+                    && (*ifa.ifa_netmask).sa_family as i32 == libc::AF_INET
+                {
+                    let mask_sin = &*(ifa.ifa_netmask as *const libc::sockaddr_in);
+                    let p = u32::from_be(mask_sin.sin_addr.s_addr).leading_ones() as u8;
+                    if p == 0 || p > 32 { 32 } else { p }
+                } else {
+                    32
+                };
+                raw_map
+                    .entry(name_str.to_owned())
+                    .or_default()
+                    .v4
+                    .push((ip4, prefix));
+            } else if family == libc::AF_INET6 {
+                let sin6 = &*(ifa.ifa_addr as *const libc::sockaddr_in6);
+                let ip6 = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                if ip6.is_loopback() || ip6.is_unspecified() || is_ipv6_link_local(ip6) {
+                    continue;
+                }
+                raw_map.entry(name_str.to_owned()).or_default().v6.push(ip6);
+            }
+        }
+        libc::freeifaddrs(ifap);
+    }
+
+    for (raw_name, info) in raw_map {
+        let iface_id = sanitize_iface_token(&raw_name);
+        if iface_id.is_empty() {
+            continue;
+        }
+        let name_l = raw_name.to_ascii_lowercase();
+        let has_ts = info.v4.iter().any(|(ip, _)| is_tailscale_ip(IpAddr::V4(*ip)))
+            || info.v6.iter().any(|ip| is_tailscale_ip(IpAddr::V6(*ip)))
+            || name_l.contains("tailscale");
+
+        if has_ts {
+            let already_has_ts_iface = results.iter().any(|r| {
+                r.kind == "tailscale"
+                    && (r.iface.eq_ignore_ascii_case(&iface_id)
+                        || info
+                            .v4
+                            .iter()
+                            .any(|(ip4, _)| r.ips.contains(&IpAddr::V4(*ip4))))
+            });
+            if already_has_ts_iface {
+                continue;
+            }
+            let mut display_ips: Vec<IpAddr> = info
+                .v4
+                .iter()
+                .filter(|(ip4, _)| is_tailscale_ip(IpAddr::V4(*ip4)))
+                .map(|(ip4, _)| IpAddr::V4(*ip4))
+                .collect();
+            if display_ips.is_empty() {
+                for ip6 in &info.v6 {
+                    if is_tailscale_ip(IpAddr::V6(*ip6)) {
+                        display_ips.push(IpAddr::V6(*ip6));
+                    }
+                }
+            }
+            if display_ips.is_empty() {
+                continue;
+            }
+            let mut all_local_ips = display_ips.clone();
+            for ip6 in &info.v6 {
+                let addr = IpAddr::V6(*ip6);
+                if !all_local_ips.contains(&addr) {
+                    all_local_ips.push(addr);
+                }
+            }
+            let ts_subnet = IpSubnet::parse_cidr(TAILSCALE_V4_CIDR).unwrap();
+            let mut companions = Vec::new();
+            if let Some(ts6) = IpSubnet::parse_cidr(TAILSCALE_V6_CIDR) {
+                companions.push(ts6);
+            }
+            let rule = format!("{}@{}", iface_id, TAILSCALE_V4_CIDR);
+            results.push(DetectedIfaceNetwork {
+                iface: iface_id,
+                display_iface: raw_name,
+                kind: "tailscale".to_owned(),
+                primary_subnet: ts_subnet,
+                cidr: TAILSCALE_V4_CIDR.to_owned(),
+                rule,
+                ips: display_ips,
+                all_local_ips,
+                companion_subnets: companions,
+            });
+        } else {
+            for (ip4, prefix) in info.v4 {
+                let addr = IpAddr::V4(ip4);
+                if results.iter().any(|r| r.all_local_ips.contains(&addr)) {
+                    continue;
+                }
+                let kind = if name_l.starts_with("utun")
+                    || name_l.starts_with("tun")
+                    || name_l.starts_with("wg")
+                    || name_l.starts_with("ppp")
+                    || name_l.starts_with("zt")
+                {
+                    "vpn"
+                } else if name_l.starts_with("wl") || name_l.contains("wifi") {
+                    "wifi"
+                } else if name_l.starts_with("en") || name_l.starts_with("eth") {
+                    "ethernet"
+                } else {
+                    "other"
+                };
+                let sub = IpSubnet::from_v4(ip4, prefix);
+                let cidr = sub.canonical_cidr();
+                let rule = format!("{}@{}", iface_id, cidr);
+                results.push(DetectedIfaceNetwork {
+                    iface: iface_id.clone(),
+                    display_iface: raw_name.clone(),
+                    kind: kind.to_owned(),
+                    primary_subnet: sub,
+                    cidr,
+                    rule,
+                    ips: vec![addr],
+                    all_local_ips: vec![addr],
+                    companion_subnets: Vec::new(),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "ios")]

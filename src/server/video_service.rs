@@ -382,6 +382,11 @@ fn create_capturer(
             }
             #[cfg(not(windows))]
             {
+                #[cfg(target_os = "macos")]
+                if !crate::platform::macos::is_can_screen_recording(false) {
+                    std::thread::sleep(Duration::from_secs(3));
+                    bail!("macOS Screen Recording permission not granted");
+                }
                 log::debug!("Create capturer from scrap");
                 return Ok(Box::new(
                     Capturer::new(display).with_context(|| "Failed to create capturer")?,

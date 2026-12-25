@@ -112,7 +112,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 _is_quick_support = true;
             } else if arg == "--no-server" {
                 no_server = true;
-            } else {
+            } else if !arg.trim().is_empty() {
                 args.push(arg);
             }
         }
@@ -212,6 +212,16 @@ pub fn core_main() -> Option<CoreMainAction> {
         return try_send_by_dbus(args[0].clone()).map(CoreMainAction::StartUi);
     }
 
+    #[cfg(all(target_os = "macos", feature = "flutter"))]
+    if args.len() > 0
+        && args[0].starts_with(&crate::get_uri_prefix())
+        && !crate::common::is_empty_uni_link(&args[0])
+    {
+        if !ensure_single_macos_main_gui_instance(&args[0]) {
+            return None;
+        }
+    }
+
     #[cfg(windows)]
     if !crate::platform::is_installed()
         && args.is_empty()
@@ -232,6 +242,10 @@ pub fn core_main() -> Option<CoreMainAction> {
     if args.is_empty() || crate::common::is_empty_uni_link(&args[0]) {
         #[cfg(target_os = "macos")]
         {
+            let wake_url = args.first().cloned().unwrap_or_default();
+            if !ensure_single_macos_main_gui_instance(&wake_url) {
+                return None;
+            }
             crate::platform::macos::try_remove_temp_update_dir(None);
         }
 
@@ -860,6 +874,54 @@ fn try_send_by_dbus(uni_links: String) -> Option<Vec<String>> {
             return Some(Vec::new());
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_single_macos_main_gui_instance(wake_url: &str) -> bool {
+    use std::os::unix::io::AsRawFd;
+    use std::sync::Mutex;
+
+    lazy_static::lazy_static! {
+        static ref MACOS_MAIN_GUI_LOCK: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    }
+
+    let mut guard = MACOS_MAIN_GUI_LOCK.lock().unwrap();
+    if guard.is_some() {
+        return true;
+    }
+    let uid = unsafe { hbb_common::libc::geteuid() };
+    let lock_path = std::env::temp_dir().join(format!(
+        "{}-main-gui-{}.lock",
+        crate::get_app_name().to_lowercase(),
+        uid
+    ));
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+    let rc = unsafe {
+        hbb_common::libc::flock(
+            file.as_raw_fd(),
+            hbb_common::libc::LOCK_EX | hbb_common::libc::LOCK_NB,
+        )
+    };
+    if rc == 0 {
+        *guard = Some(file);
+        return true;
+    }
+    drop(guard);
+
+    for _ in 0..8 {
+        if crate::ipc::send_url_scheme(wake_url.to_owned()).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(180));
+    }
+    false
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

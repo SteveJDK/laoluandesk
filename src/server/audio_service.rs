@@ -376,12 +376,24 @@ mod cpal_impl {
     }
 
     #[cfg(feature = "screencapturekit")]
+    fn is_sck_permitted() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            crate::platform::macos::is_can_screen_recording(false)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
+    }
+
+    #[cfg(feature = "screencapturekit")]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
         let audio_input = super::get_audio_input();
         if !audio_input.is_empty() {
             return get_audio_input(&audio_input);
         }
-        if !is_screen_capture_kit_available() {
+        if !is_screen_capture_kit_available() || !is_sck_permitted() {
             return get_audio_input("");
         }
         let device = HOST_SCREEN_CAPTURE_KIT
@@ -435,7 +447,7 @@ mod cpal_impl {
     fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {
         let mut device = None;
         #[cfg(feature = "screencapturekit")]
-        if !audio_input.is_empty() && is_screen_capture_kit_available() {
+        if !audio_input.is_empty() && is_screen_capture_kit_available() && is_sck_permitted() {
             for d in HOST_SCREEN_CAPTURE_KIT
                 .as_ref()?
                 .devices()

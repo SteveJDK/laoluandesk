@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter_hbb/models/platform_model.dart';
 
 class DirectEndpoint {
   final String label; // 'Tailscale' or 'LAN'
@@ -38,6 +41,56 @@ Future<List<DirectEndpoint>> listDirectP2PEndpoints({String configuredPort = ''}
   final lan = <DirectEndpoint>[];
   final seen = <String>{};
 
+  void addIp(String rawIp, {required bool forceTailscale}) {
+    final ip = rawIp.trim();
+    if (ip.isEmpty ||
+        ip.contains(':') ||
+        ip.startsWith('127.') ||
+        ip.startsWith('169.254.')) {
+      return;
+    }
+    if (!seen.add(ip)) return;
+    final isTs = forceTailscale || _isTailscaleCgnat(ip);
+    final ep = DirectEndpoint(
+      label: isTs ? 'Tailscale' : 'LAN',
+      ip: ip,
+      addressWithPort: port == '28118' ? '$ip:28118' : '$ip:$port',
+    );
+    if (isTs) {
+      tailscale.add(ep);
+    } else {
+      lan.add(ep);
+    }
+  }
+
+  // Query Rust getifaddrs + default_net first so macOS POINTOPOINT `utun*` Tailscale
+  // interfaces (omitted by Dart's `NetworkInterface.list()` on macOS) are always detected.
+  try {
+    final rawJson = await bind.mainGetCommon(key: 'detected-networks-json');
+    if (rawJson.isNotEmpty) {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is List) {
+        for (final item in decoded) {
+          if (item is! Map) continue;
+          if (item['online'] != true) continue;
+          final kind = (item['kind'] ?? '').toString().toLowerCase();
+          final iface = (item['iface'] ?? '').toString();
+          if (_isVirtualBridgeInterface(iface)) continue;
+          final ips = item['ips'];
+          if (ips is List) {
+            for (final ipVal in ips) {
+              addIp(
+                ipVal.toString(),
+                forceTailscale:
+                    kind == 'tailscale' || iface.toLowerCase().contains('tailscale'),
+              );
+            }
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
   try {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
@@ -47,23 +100,10 @@ Future<List<DirectEndpoint>> listDirectP2PEndpoints({String configuredPort = ''}
     for (final iface in interfaces) {
       if (_isVirtualBridgeInterface(iface.name)) continue;
       for (final addr in iface.addresses) {
-        final ip = addr.address.trim();
-        if (ip.isEmpty || ip.startsWith('127.') || ip.startsWith('169.254.')) {
-          continue;
-        }
-        if (!seen.add(ip)) continue;
-        final isTs = _isTailscaleCgnat(ip) ||
-            iface.name.toLowerCase().contains('tailscale');
-        final ep = DirectEndpoint(
-          label: isTs ? 'Tailscale' : 'LAN',
-          ip: ip,
-          addressWithPort: port == '28118' ? '$ip:28118' : '$ip:$port',
+        addIp(
+          addr.address,
+          forceTailscale: iface.name.toLowerCase().contains('tailscale'),
         );
-        if (isTs) {
-          tailscale.add(ep);
-        } else {
-          lan.add(ep);
-        }
       }
     }
   } catch (_) {}

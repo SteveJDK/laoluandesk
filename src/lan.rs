@@ -643,22 +643,74 @@ fn create_broadcast_sockets() -> BroadcastSockets {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn run_tailscale_status_json_with_timeout(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = reader.join().ok()?;
+                return if status.success() { Some(out) } else { None };
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn query_tailscale_peer_ips() -> Vec<IpAddr> {
     use std::path::PathBuf;
-    let mut candidates = vec![PathBuf::from("tailscale")];
+    let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        candidates.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
         candidates.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
-        candidates.push(PathBuf::from("/usr/local/bin/tailscale"));
+        candidates.push(PathBuf::from("/").join("usr").join("local").join("bin").join("tailscale"));
+        candidates.push(PathBuf::from("tailscale"));
+        // Only invoke /Applications/Tailscale.app/Contents/MacOS/Tailscale on Standalone builds;
+        // App Store / System Extension builds (`io.tailscale.ipn.macsys`) launch the Cocoa GUI runloop and block.
+        let app_plist = std::fs::read_to_string("/Applications/Tailscale.app/Contents/Info.plist")
+            .unwrap_or_default();
+        if !app_plist.contains("io.tailscale.ipn.macsys") {
+            candidates.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        candidates.push(PathBuf::from("/usr").join("bin").join("tailscale"));
-        candidates.push(PathBuf::from("/usr/local/bin/tailscale"));
+        candidates.push(PathBuf::from("tailscale"));
+        candidates.push(PathBuf::from("/").join("usr").join("bin").join("tailscale"));
+        candidates.push(PathBuf::from("/").join("usr").join("local").join("bin").join("tailscale"));
     }
     #[cfg(target_os = "windows")]
     {
+        candidates.push(PathBuf::from("tailscale"));
         candidates.push(PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe"));
     }
 
@@ -671,13 +723,12 @@ fn query_tailscale_peer_ips() -> Vec<IpAddr> {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let Ok(output) = cmd.output() else {
+        let Some(stdout) =
+            run_tailscale_status_json_with_timeout(cmd, std::time::Duration::from_millis(1500))
+        else {
             continue;
         };
-        if !output.status.success() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&stdout) else {
             continue;
         };
         let mut ips = Vec::new();

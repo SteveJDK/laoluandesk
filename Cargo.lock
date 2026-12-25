@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "laoluandesk"
-version = "1.5.16"
+version = "1.5.17"
 dependencies = [
  "android-wakelock",
  "android_logger",
@@ -4438,7 +4438,7 @@ dependencies = [
 
 [[package]]
 name = "laoluandesk-portable-packer"
-version = "1.5.16"
+version = "1.5.17"
 dependencies = [
  "brotli",
  "dirs 5.0.1",

@@ -2233,9 +2233,57 @@ pub fn make_empty_dirs_response_to_json(res: &ReadEmptyDirsResponse) -> String {
 /// 2. If failed to send the url scheme, we open a new main window to handle this url scheme.
 pub fn handle_url_scheme(url: String) {
     #[cfg(not(target_os = "ios"))]
-    if let Err(err) = crate::ipc::send_url_scheme(url.clone()) {
-        log::debug!("Send the url to the existing flutter process failed, {}. Let's open a new program to handle this.", err);
-        let _ = crate::run_me(vec![url]);
+    {
+        if crate::ipc::send_url_scheme(url.clone()).is_ok() {
+            return;
+        }
+        lazy_static::lazy_static! {
+            static ref LAST_EMPTY_GUI_SPAWN: std::sync::Mutex<Option<std::time::Instant>> =
+                std::sync::Mutex::new(None);
+        }
+        let mut guard = LAST_EMPTY_GUI_SPAWN.lock().unwrap();
+        if crate::ipc::send_url_scheme(url.clone()).is_ok() {
+            return;
+        }
+        if url.is_empty() {
+            if let Some(prev) = *guard {
+                if prev.elapsed() < std::time::Duration::from_millis(2500) {
+                    log::debug!("Suppressing duplicate main GUI spawn within debounce window");
+                    return;
+                }
+            }
+            *guard = Some(std::time::Instant::now());
+        }
+        drop(guard);
+
+        log::debug!("Send the url to the existing flutter process failed. Opening main window.");
+        #[cfg(target_os = "macos")]
+        if url.is_empty() {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(app_bundle) = exe
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.parent())
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                {
+                    if std::process::Command::new("open")
+                        .arg("-a")
+                        .arg(app_bundle)
+                        .spawn()
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+            }
+            let _ = crate::run_me::<&str>(vec![]);
+            return;
+        }
+        if url.is_empty() {
+            let _ = crate::run_me::<&str>(vec![]);
+        } else {
+            let _ = crate::run_me(vec![url]);
+        }
     }
 }
 
