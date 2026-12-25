@@ -59,7 +59,11 @@ pub fn is_cli_invocation(first_arg: &str) -> bool {
 
 #[cfg(windows)]
 fn attach_parent_console_on_windows() {
-    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+    }
     unsafe {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
