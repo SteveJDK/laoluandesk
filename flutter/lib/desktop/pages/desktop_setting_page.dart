@@ -415,6 +415,7 @@ class _GeneralState extends State<_General> {
         if (!isWeb) service(),
         theme(),
         _Card(title: 'Language', children: [language()]),
+        if (!isWeb && !bind.isCustomClient()) autoUpdate(),
         if (!isWeb) hwcodec(),
         if (!isWeb) audio(context),
         if (!isWeb) record(context),
@@ -423,6 +424,29 @@ class _GeneralState extends State<_General> {
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
+  }
+
+  Widget autoUpdate() {
+    return _Card(title: 'Auto update', children: [
+      _OptionCheckBox(
+        context,
+        'Auto update',
+        kOptionAllowAutoUpdate,
+        isServer: true,
+        update: (bool v) {
+          if (v) {
+            bind.mainGetSoftwareUpdateUrl();
+          }
+        },
+        trailing: TextButton(
+          onPressed: () {
+            showToast(translate('Checking for updates...'));
+            bind.mainSetCommon(key: 'check-update-now', value: '1');
+          },
+          child: Text(translate('Check for updates')),
+        ),
+      ),
+    ]);
   }
 
   Widget keyboardShortcuts() {
@@ -596,25 +620,6 @@ class _GeneralState extends State<_General> {
             ),
           ),
       ],
-      if (!isWeb && !bind.isCustomClient())
-        _OptionCheckBox(
-          context,
-          'Auto update',
-          kOptionAllowAutoUpdate,
-          isServer: true,
-          update: (bool v) {
-            if (v) {
-              bind.mainGetSoftwareUpdateUrl();
-            }
-          },
-          trailing: TextButton(
-            onPressed: () {
-              showToast(translate('Checking for updates...'));
-              bind.mainSetCommon(key: 'check-update-now', value: '1');
-            },
-            child: Text(translate('Check for updates')),
-          ),
-        ),
       if (isWindows && !outgoingOnly)
         _OptionCheckBox(
           context,

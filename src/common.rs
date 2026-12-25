@@ -2799,8 +2799,13 @@ pub fn get_builtin_option(key: &str) -> String {
 }
 
 #[inline]
+pub(crate) fn is_custom_client_app_name(name: &str) -> bool {
+    !name.eq_ignore_ascii_case("laoluandesk") && name != "RustDesk"
+}
+
+#[inline]
 pub fn is_custom_client() -> bool {
-    get_app_name() != "RustDesk"
+    is_custom_client_app_name(&get_app_name())
 }
 
 pub fn verify_login(_raw: &str, _id: &str) -> bool {
@@ -3249,6 +3254,26 @@ mod tests {
         for release_id in ["v1.4.6-rc1", "nightly", "v9223372036854775807.1.1"] {
             assert!(display_version_from_release_id(release_id).is_err());
         }
+    }
+
+    #[test]
+    fn standard_laoluandesk_app_name_is_not_treated_as_custom_client() {
+        assert!(!is_custom_client_app_name("laoluandesk"));
+        assert!(!is_custom_client_app_name("LaoLuanDesk"));
+        assert!(!is_custom_client_app_name("RustDesk"));
+        assert!(is_custom_client_app_name("AcmeEnterpriseDesk"));
+        assert!(hbb_common::config::option2bool(
+            base::config::keys::OPTION_ALLOW_AUTO_UPDATE,
+            ""
+        ));
+        assert!(hbb_common::config::option2bool(
+            base::config::keys::OPTION_ALLOW_AUTO_UPDATE,
+            "Y"
+        ));
+        assert!(!hbb_common::config::option2bool(
+            base::config::keys::OPTION_ALLOW_AUTO_UPDATE,
+            "N"
+        ));
     }
 
     #[test]

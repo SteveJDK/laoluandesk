@@ -1,15 +1,16 @@
 name: Build laoluandesk (macOS, Windows, Arch, Android, iOS)
 
 on:
-  # Batched cooldown schedule: check every 3 hours (at most 1 automatic build per 3h window,
-  # and only when new commits exist on main since the last successful build).
+  # Batched cooldown schedule: check hourly at off-peak minute :23 so GitHub top-of-hour (:00) cron
+  # congestion never drops a release window, while check-gate strictly enforces a 3-hour cooldown
+  # (at most 1 automatic build per 3h window, and only when new commits exist on main).
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "23 * * * *"
   # Manual trigger for immediate on-demand packaging whenever needed.
   workflow_dispatch:
     inputs:
       release-tag:
-        description: "Optional GitHub Release tag (defaults to v<VERSION> when publish-release is true)"
+        description: "Optional GitHub Release tag (defaults to v<Cargo.toml version> when publish-release is true)"
         required: false
         default: ""
       force:
@@ -32,7 +33,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: "1.5.12"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
   CARGO_NDK_VERSION: "3.1.2"
@@ -54,8 +54,16 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       should_build: ${{ steps.gate.outputs.should_build }}
+      app_version: ${{ steps.gate.outputs.app_version }}
       release_tag: ${{ steps.gate.outputs.release_tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            Cargo.toml
+          sparse-checkout-cone-mode: false
+
       - name: Evaluate 3-hour cooldown & new-commit check
         id: gate
         env:
@@ -65,13 +73,17 @@ jobs:
           INPUT_PUBLISH_RELEASE: ${{ github.event.inputs.publish-release }}
         run: |
           python3 - <<'PY'
-          import datetime, json, os, urllib.request
+          import datetime, json, os, tomllib, urllib.request
+
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["package"]["version"].strip()
+          if not version:
+              raise RuntimeError("Missing [package].version in Cargo.toml")
 
           event = os.environ["GITHUB_EVENT_NAME"]
           repo = os.environ["GITHUB_REPOSITORY"]
           run_id = int(os.environ["GITHUB_RUN_ID"])
           sha = os.environ["GITHUB_SHA"]
-          version = os.environ["VERSION"]
           token = os.environ["GITHUB_TOKEN"]
           force = os.environ.get("INPUT_FORCE", "false").lower() == "true"
           input_tag = os.environ.get("INPUT_RELEASE_TAG", "").strip()
@@ -101,11 +113,11 @@ jobs:
 
           if event == "workflow_dispatch" and force:
               should_build = "true"
-              reason = f"Manual forced dispatch for {sha[:8]} (3h cooldown bypassed)."
+              reason = f"Manual forced dispatch for {sha[:8]} v{version} (3h cooldown bypassed)."
           else:
               runs = api("/actions/workflows/build-all.yml/runs?per_page=20").get("workflow_runs", [])
               now = datetime.datetime.now(datetime.timezone.utc)
-              cooldown_sec = 10200 if event == "schedule" else 10800  # 2h50m tolerance for 3h cron jitter
+              cooldown_sec = 10500 if event == "schedule" else 10800  # 3h cooldown window
 
               last_build_run = None
               for r in runs:
@@ -117,7 +129,13 @@ jobs:
                       should_build = "false"
                       reason = f"Another build run ({r['id']}) is already in progress; skipping."
                       break
-                  if any(j.get("conclusion") == "success" for j in real_jobs):
+                  platform_successes = sum(
+                      1
+                      for j in real_jobs
+                      if j.get("conclusion") == "success"
+                      and not j["name"].startswith(("generate-bridge", "Publish"))
+                  )
+                  if platform_successes >= 3:
                       last_build_run = r
                       break
 
@@ -127,7 +145,7 @@ jobs:
                   elapsed = (now - started_at).total_seconds()
                   if last_build_run.get("head_sha") == sha:
                       should_build = "false"
-                      reason = f"No new commits since last build ({sha[:8]}, run {last_build_run['id']}); skipping."
+                      reason = f"No new commits since last full build ({sha[:8]}, run {last_build_run['id']}); skipping."
                   elif elapsed < cooldown_sec:
                       should_build = "false"
                       reason = (
@@ -136,20 +154,26 @@ jobs:
                       )
                   else:
                       reason = (
-                          f"New commits detected ({sha[:8]}) and 3h cooldown satisfied "
+                          f"New commits detected ({sha[:8]}, v{version}) and 3h cooldown satisfied "
                           f"({elapsed/3600:.2f}h since run {last_build_run['id']}); building."
                       )
               elif should_build == "true" and not reason:
-                  reason = f"No prior platform build found; building {sha[:8]}."
+                  reason = f"No prior full platform build found; building {sha[:8]} (v{version})."
 
           print(reason)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"should_build={should_build}\n")
+              out.write(f"app_version={version}\n")
               out.write(f"release_tag={release_tag}\n")
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a") as sf:
-                  sf.write(f"### Build Gate: `should_build={should_build}`\n- {reason}\n- Target Release: `{release_tag or 'none'}`\n")
+                  sf.write(
+                      f"### Build Gate: `should_build={should_build}`\n"
+                      f"- {reason}\n"
+                      f"- App Version: `{version}`\n"
+                      f"- Target Release: `{release_tag or 'none'}`\n"
+                  )
           PY
 
   generate-bridge:
@@ -159,32 +183,14 @@ jobs:
     with:
       use-cache: true
 
-  build-macos:
-    name: macOS (${{ matrix.job.arch }})
+  build-macos-arm64:
+    name: macOS (aarch64)
     needs: [check-gate, generate-bridge]
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
       (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
-    runs-on: ${{ matrix.job.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        job:
-          - {
-              target: aarch64-apple-darwin,
-              os: macos-15,
-              arch: aarch64,
-              vcpkg-triplet: arm64-osx,
-              extra-build-args: "--screencapturekit",
-            }
-          - {
-              target: x86_64-apple-darwin,
-              os: macos-26-intel,
-              arch: x86_64,
-              vcpkg-triplet: x64-osx,
-              extra-build-args: "",
-            }
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -195,27 +201,22 @@ jobs:
           wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip -q nasm-2.16.03-macosx.zip
-          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          chmod +x "$PWD/nasm-2.16.03/nasm"
+          echo "$PWD/nasm-2.16.03" >> "$GITHUB_PATH"
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: "stable"
-          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+          flutter-version: ${{ env.FLUTTER_MACOS_ARM_VERSION }}
 
       - name: Prepare Flutter & patches
         shell: bash
         run: |
-          if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
-            flutter config --no-enable-swift-package-manager
-            brew install gnu-sed
-            export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
-            bash .github/patches/apply_flutter_3.44_source_patches.sh
-          else
-            pushd "$(dirname "$(dirname "$(which flutter)")")"
-            git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
-            popd
-          fi
+          flutter config --no-enable-swift-package-manager
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
           pushd "$(dirname "$(which flutter)")"
           sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
           popd
@@ -225,46 +226,123 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.MAC_RUST_VERSION }}
-          targets: ${{ matrix.job.target }}
+          targets: aarch64-apple-darwin
           components: "rustfmt"
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: macos-${{ matrix.job.arch }}
+          prefix-key: macos-aarch64
+          save-if: true
 
       - name: Restore bridge files
         uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          name: bridge-artifact-flutter-3.44
           path: ./
 
       - name: Setup & install vcpkg dependencies
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: macos-aarch64
 
       - name: Compile vcpkg libraries
         run: $VCPKG_ROOT/vcpkg install --x-install-root="$VCPKG_ROOT/installed"
 
       - name: Build laoluandesk.app & DMG
         run: |
-          if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
-            MIN_MACOS_VERSION="12.3"
-            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
-            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
-            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
-            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
-            export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
-          fi
-          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          MIN_MACOS_VERSION="12.3"
+          sed -i -e "s/MACOSX_DEPLOYMENT_TARGET=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+          sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+          sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+          sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+          export MACOSX_DEPLOYMENT_TARGET="${MIN_MACOS_VERSION}"
+          ./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit
           codesign --force --deep --sign - ./flutter/build/macos/Build/Products/Release/laoluandesk.app
-          create-dmg --volname "laoluandesk" --icon "laoluandesk.app" 200 190 --hide-extension "laoluandesk.app" --window-size 800 400 --app-drop-link 600 185 laoluandesk-${{ env.VERSION }}-macos-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/laoluandesk.app
+          create-dmg --volname "laoluandesk" --icon "laoluandesk.app" 200 190 --hide-extension "laoluandesk.app" --window-size 800 400 --app-drop-link 600 185 laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-aarch64.dmg ./flutter/build/macos/Build/Products/Release/laoluandesk.app
 
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v7
         with:
-          name: laoluandesk-macos-${{ matrix.job.arch }}
-          path: laoluandesk-${{ env.VERSION }}-macos-${{ matrix.job.arch }}.dmg
+          name: laoluandesk-macos-aarch64
+          path: laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-aarch64.dmg
+
+  build-macos-x64:
+    name: macOS (x86_64)
+    needs: [check-gate, generate-bridge]
+    if: >-
+      needs.check-gate.outputs.should_build == 'true' &&
+      needs.generate-bridge.result == 'success' &&
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build runtime & NASM 2.16
+        run: |
+          brew install create-dmg
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          wget -q https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip -q nasm-2.16.03-macosx.zip
+          chmod +x "$PWD/nasm-2.16.03/nasm"
+          echo "$PWD/nasm-2.16.03" >> "$GITHUB_PATH"
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Prepare Flutter & patches
+        shell: bash
+        run: |
+          pushd "$(dirname "$(dirname "$(which flutter)")")"
+          git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          popd
+          pushd "$(dirname "$(which flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: x86_64-apple-darwin
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: macos-x86_64
+          save-if: true
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@v8
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Setup & install vcpkg dependencies
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: macos-x86_64
+
+      - name: Compile vcpkg libraries
+        run: $VCPKG_ROOT/vcpkg install --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build laoluandesk.app & DMG
+        run: |
+          ./build.py --flutter --hwcodec --unix-file-copy-paste
+          codesign --force --deep --sign - ./flutter/build/macos/Build/Products/Release/laoluandesk.app
+          create-dmg --volname "laoluandesk" --icon "laoluandesk.app" 200 190 --hide-extension "laoluandesk.app" --window-size 800 400 --app-drop-link 600 185 laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-x86_64.dmg ./flutter/build/macos/Build/Products/Release/laoluandesk.app
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: laoluandesk-macos-x86_64
+          path: laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-x86_64.dmg
 
   build-windows:
     name: Windows (x86_64)
@@ -324,11 +402,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: windows-x64
+          save-if: true
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: windows-x64
 
       - name: Install vcpkg dependencies
         run: |
@@ -352,8 +432,8 @@ jobs:
           python3 ./generate.py -f ../../laoluandesk-win/ -o . -e ../../laoluandesk-win/laoluandesk.exe
           popd
           mkdir -p ./dist-win
-          mv ./target/release/laoluandesk-portable-packer.exe ./dist-win/laoluandesk-${{ env.VERSION }}-windows-x86_64.exe
-          powershell -Command "Compress-Archive -Path ./laoluandesk-win/* -DestinationPath ./dist-win/laoluandesk-${{ env.VERSION }}-windows-x86_64-bundle.zip"
+          mv ./target/release/laoluandesk-portable-packer.exe ./dist-win/laoluandesk-${{ needs.check-gate.outputs.app_version }}-windows-x86_64.exe
+          powershell -Command "Compress-Archive -Path ./laoluandesk-win/* -DestinationPath ./dist-win/laoluandesk-${{ needs.check-gate.outputs.app_version }}-windows-x86_64-bundle.zip"
 
       - name: Upload Windows EXE & ZIP
         uses: actions/upload-artifact@v7
@@ -421,6 +501,7 @@ jobs:
           strip build/linux/x64/release/bundle/lib/liblaoluandesk.so
           popd
           python3 -c "import build; build.build_libdrmtap_so()"
+          sed -i "s/^pkgver=.*/pkgver=${{ needs.check-gate.outputs.app_version }}/" "${REPO_DIR}/res/PKGBUILD"
           useradd -m builder
           chown -R builder:builder "${REPO_DIR}/res" "${REPO_DIR}/third_party/libdrmtap/build-pkg"
           su builder -c "cd '${REPO_DIR}/res' && HBB='${REPO_DIR}' FLUTTER=1 makepkg -f"
@@ -504,6 +585,7 @@ jobs:
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: android-${{ matrix.job.abi }}
 
       - name: Build Android vcpkg dependencies
         env:
@@ -526,6 +608,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: android-${{ matrix.job.abi }}
+          save-if: true
 
       - name: Prepare Android release signing keystore
         env:
@@ -560,19 +643,20 @@ jobs:
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           pushd flutter
           flutter build apk --release --target-platform "${{ matrix.job.flutter_arch }}" --split-per-abi
-          mv "build/app/outputs/flutter-apk/app-${{ matrix.job.abi }}-release.apk" "../laoluandesk-${{ env.VERSION }}-android-${{ matrix.job.abi }}.apk"
+          mv "build/app/outputs/flutter-apk/app-${{ matrix.job.abi }}-release.apk" "../laoluandesk-${{ needs.check-gate.outputs.app_version }}-android-${{ matrix.job.abi }}.apk"
           popd
 
       - name: Upload Android Signed APK
         uses: actions/upload-artifact@v7
         with:
           name: laoluandesk-android-${{ matrix.job.abi }}
-          path: laoluandesk-${{ env.VERSION }}-android-${{ matrix.job.abi }}.apk
+          path: laoluandesk-${{ needs.check-gate.outputs.app_version }}-android-${{ matrix.job.abi }}.apk
 
   build-ios:
     name: iOS (arm64 unsigned IPA)
-    needs: [check-gate, generate-bridge]
+    needs: [check-gate, generate-bridge, build-macos-arm64]
     if: >-
+      always() &&
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
       (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'ios')
@@ -635,6 +719,7 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          appendedCacheKey: windows-x64
           appendedCacheKey: ios-arm64
 
       - name: Compile vcpkg & libsodium libraries for iOS (arm64-ios)
@@ -700,16 +785,16 @@ jobs:
           mkdir -p ios_ipa_stage/Payload
           cp -R "${APP_BUNDLE}" ios_ipa_stage/Payload/Runner.app
           pushd ios_ipa_stage
-          ditto -c -k --sequesterRsrc --keepParent Payload "../laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa"
+          ditto -c -k --sequesterRsrc --keepParent Payload "../laoluandesk-${{ needs.check-gate.outputs.app_version }}-ios-arm64-unsigned.ipa"
           popd
           rm -rf ios_ipa_stage
-          ls -lh "laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa"
+          ls -lh "laoluandesk-${{ needs.check-gate.outputs.app_version }}-ios-arm64-unsigned.ipa"
 
       - name: Upload iOS Unsigned IPA
         uses: actions/upload-artifact@v7
         with:
           name: laoluandesk-ios-arm64-unsigned
-          path: laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa
+          path: laoluandesk-${{ needs.check-gate.outputs.app_version }}-ios-arm64-unsigned.ipa
 
   publish-release:
     name: Publish GitHub Release
@@ -717,12 +802,13 @@ jobs:
       always() &&
       needs.check-gate.outputs.should_build == 'true' &&
       needs.check-gate.outputs.release_tag != '' &&
-      (needs.build-macos.result == 'success' ||
+      (needs.build-macos-arm64.result == 'success' ||
+       needs.build-macos-x64.result == 'success' ||
        needs.build-windows.result == 'success' ||
        needs.build-arch.result == 'success' ||
        needs.build-android.result == 'success' ||
        needs.build-ios.result == 'success')
-    needs: [check-gate, build-macos, build-windows, build-arch, build-android, build-ios]
+    needs: [check-gate, build-macos-arm64, build-macos-x64, build-windows, build-arch, build-android, build-ios]
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
@@ -735,7 +821,7 @@ jobs:
       - name: Generate SHA-256 auto-update manifest (laoluandesk-update.json)
         env:
           RELEASE_TAG: ${{ needs.check-gate.outputs.release_tag }}
-          APP_VERSION: ${{ env.VERSION }}
+          APP_VERSION: ${{ needs.check-gate.outputs.app_version }}
         run: |
           python3 - <<'PY'
           import datetime, glob, hashlib, json, os, re, urllib.request
@@ -822,12 +908,12 @@ jobs:
 
             | 平台 | 安装包文件 | 说明 |
             | :--- | :--- | :--- |
-            | **macOS (Apple Silicon)** | `laoluandesk-${{ env.VERSION }}-macos-aarch64.dmg` | M1/M2/M3/M4 原生包（若遇系统隔离提示，执行 `xattr -cr /Applications/laoluandesk.app`） |
-            | **macOS (Intel)** | `laoluandesk-${{ env.VERSION }}-macos-x86_64.dmg` | Intel Mac 安装包 |
-            | **Windows (x86_64)** | `laoluandesk-${{ env.VERSION }}-windows-x86_64.exe` / `*-bundle.zip` | 单文件安装/便携版与免安装压缩包 |
-            | **Arch Linux (x86_64)** | `laoluandesk-${{ env.VERSION }}-*-x86_64.pkg.tar.zst` | 使用 `sudo pacman -U` 直接安装 |
-            | **Android** | `laoluandesk-${{ env.VERSION }}-android-arm64-v8a.apk` / `*-armeabi-v7a.apk` | 已签名 APK，可直接下载安装 |
-            | **iOS / iPadOS (无签名包)** | `laoluandesk-${{ env.VERSION }}-ios-arm64-unsigned.ipa` | **未签名真机包（需自签名/侧载，详见下方说明）** |
+            | **macOS (Apple Silicon)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-aarch64.dmg` | M1/M2/M3/M4 原生包（若遇系统隔离提示，执行 `xattr -cr /Applications/laoluandesk.app`） |
+            | **macOS (Intel)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-x86_64.dmg` | Intel Mac 安装包 |
+            | **Windows (x86_64)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-windows-x86_64.exe` / `*-bundle.zip` | 单文件安装/便携版与免安装压缩包 |
+            | **Arch Linux (x86_64)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-*-x86_64.pkg.tar.zst` | 使用 `sudo pacman -U` 直接安装 |
+            | **Android** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-android-arm64-v8a.apk` / `*-armeabi-v7a.apk` | 已签名 APK，可直接下载安装 |
+            | **iOS / iPadOS (无签名包)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-ios-arm64-unsigned.ipa` | **未签名真机包（需自签名/侧载，详见下方说明）** |
 
             > [!WARNING]
             > ### ⚠️ iOS 无签名安装包（`*-ios-arm64-unsigned.ipa`）重要提示
