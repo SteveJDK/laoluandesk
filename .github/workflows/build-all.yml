@@ -560,8 +560,44 @@ jobs:
           channel: "stable"
           flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
 
+      - name: Configure global Maven Central mirror & Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ matrix.job.abi }}-${{ hashFiles('flutter/android/**/*.gradle*', 'flutter/pubspec.lock') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-${{ matrix.job.abi }}-
+            gradle-android-${{ runner.os }}-
+
       - name: Patch Flutter & pub get
         run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          initscript {
+              repositories {
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              }
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                  }
+              }
+              repositories {
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              }
+          }
+          settingsEvaluated { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                  }
+              }
+          }
+          EOF
           FLUTTER_DIR="$(dirname "$(dirname "$(which flutter)")")"
           pushd "$FLUTTER_DIR"
           git apply "${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"

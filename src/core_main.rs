@@ -915,11 +915,11 @@ fn ensure_single_macos_main_gui_instance(wake_url: &str) -> bool {
     }
     drop(guard);
 
-    for _ in 0..8 {
+    for _ in 0..20 {
         if crate::ipc::send_url_scheme(wake_url.to_owned()).is_ok() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(180));
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     false
 }

@@ -2266,7 +2266,12 @@ pub fn handle_url_scheme(url: String) {
                     .and_then(|p| p.parent())
                     .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
                 {
+                    // A running --server/--tray instance owns the same bundle id and
+                    // receives the open event itself, so plain `open -a` would route
+                    // right back here and loop forever. Force a fresh GUI instance;
+                    // core_main's single-instance lock keeps only one alive.
                     if std::process::Command::new("open")
+                        .arg("-n")
                         .arg("-a")
                         .arg(app_bundle)
                         .spawn()

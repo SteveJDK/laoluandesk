@@ -1,5 +1,5 @@
 pkgname=laoluandesk
-pkgver=1.5.17
+pkgver=1.5.18
 pkgrel=1
 epoch=
 pkgdesc="Serverless LAN and Tailscale P2P remote desktop"

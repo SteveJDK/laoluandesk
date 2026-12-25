@@ -274,11 +274,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 2),
-                                child: AutoSizeText(
-                                  '${ep.label}: ${ep.addressWithPort}',
-                                  style: const TextStyle(
-                                      fontSize: 13, fontWeight: FontWeight.w500),
-                                  maxLines: 1,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      '${ep.label}: ${ep.addressWithPort}',
+                                      style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                    ),
+                                  ),
                                 ),
                               ),
                             )),
