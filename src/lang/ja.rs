@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP ブロックリスト"),
         ("ip_blacklist_tip", "ブロック対象の IP や CIDR サブネットはホワイトリストに含まれていても拒否されます。"),
         ("Use IP blacklisting", "IP ブロックリストを使用する"),
+        ("Check for updates", "アップデートを確認"),
+        ("Checking for updates...", "アップデートを確認中..."),
+        ("Already up to date", "最新バージョンです"),
+        ("New version available", "新しいバージョンがあります"),
+        ("Update ready to install", "新しいバージョンの準備ができました"),
+        ("Auto downloading update...", "バックグラウンドでアップデートをダウンロード中..."),
+        ("Install now", "今すぐインストール"),
+        ("Enable Web management interface", "Web 管理画面を有効化する（Web コンソール / ターミナル / Web デスクトップ）"),
+        ("Web management port", "Web 管理ポート"),
+        ("Open Web Console", "Web コンソールを開く"),
+        ("web_admin_tip", "ホスト側で内蔵オフライン Web コンソールを起動します（デフォルト無効、ポート 28117）。クライアント不要でホスト管理、Web ターミナル、Web VNC デスクトップを利用でき、ネイティブと同等の認証・総当たり攻撃対策を共有します。"),
+        ("web_admin_port_conflict_tip", "Web 管理ポートは直接 IP アクセス用ポートと同じ番号には設定できません。"),
     ].iter().cloned().collect();
 }

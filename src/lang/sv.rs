@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Använd spärrlista för IP-adresser"),
+        ("Enable Web management interface", "Aktivera webbhanteringsgränssnitt (Konsol / Terminal / Webbskrivbord)"),
+        ("Web management port", "Webbhanteringsport"),
+        ("Open Web Console", "Öppna webbkonsol"),
+        ("web_admin_tip", "Kör en inbyggd offline-webbkonsol på värden (av som standard, TCP-port 28117) för värdhantering, webbterminal och Web VNC med samma autentisering och brute-force-skydd som klienten."),
+        ("web_admin_port_conflict_tip", "Webbhanteringsporten får inte krocka med porten för direkt IP-åtkomst."),
     ].iter().cloned().collect();
 }

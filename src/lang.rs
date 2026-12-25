@@ -308,6 +308,21 @@ pub fn translate_locale(name: String, locale: &str) -> String {
             return replace(v);
         }
     }
+    // Regional variant fallback before dropping to English (e.g. zh_TW/zh_HK <-> zh_CN, pt_PT <-> pt_BR).
+    let sibling = match lang.as_str() {
+        "zh-tw" => Some(cn::T.deref()),
+        "zh-cn" => Some(tw::T.deref()),
+        "pt-pt" => Some(pt_BR::T.deref()),
+        "pt-br" | "pt" | "br" => Some(pt_PT::T.deref()),
+        _ => None,
+    };
+    if let Some(sib) = sibling {
+        if let Some(v) = sib.get(&name as &str) {
+            if !v.is_empty() {
+                return replace(v);
+            }
+        }
+    }
     if lang != "en" {
         if let Some(v) = en::T.get(&name as &str) {
             if !v.is_empty() {
@@ -499,6 +514,57 @@ mod test {
                     assert_eq!(&found[1], "key", "{key:?} => {value:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_web_admin_settings_auto_translate_across_locales() {
+        use super::*;
+
+        for (locale, expected_prefix) in [
+            ("zh_CN.UTF-8", "启用网页管理界面"),
+            ("zh_TW.UTF-8", "啟用網頁管理介面"),
+            ("zh_HK.UTF-8", "啟用網頁管理介面"),
+            ("ja_JP.UTF-8", "Web 管理画面を有効化する"),
+            ("ko_KR.UTF-8", "웹 관리 인터페이스 사용"),
+            ("de_DE.UTF-8", "Web-Verwaltungsoberfläche aktivieren"),
+            ("fr_FR.UTF-8", "Activer l’interface de gestion Web"),
+            ("en_US.UTF-8", "Enable Web management interface"),
+        ] {
+            let resolved = resolve_lang("", locale, false);
+            let table = match resolved.as_str() {
+                "zh-cn" => &*cn::T,
+                "zh-tw" => &*tw::T,
+                "ja" => &*ja::T,
+                "ko" => &*ko::T,
+                "de" => &*de::T,
+                "fr" => &*fr::T,
+                _ => &*en::T,
+            };
+            let val = table
+                .get("Enable Web management interface")
+                .copied()
+                .unwrap_or_default();
+            assert!(
+                val.starts_with(expected_prefix),
+                "locale={locale} resolved={resolved} got={val:?}"
+            );
+            assert!(
+                !table
+                    .get("Web management port")
+                    .copied()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "missing port label for {locale}"
+            );
+            assert!(
+                !table
+                    .get("Open Web Console")
+                    .copied()
+                    .unwrap_or_default()
+                    .is_empty(),
+                "missing open button label for {locale}"
+            );
         }
     }
 }

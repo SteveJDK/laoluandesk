@@ -23,7 +23,7 @@ use hbb_common::{
 };
 use scrap::TraitPixelBuffer;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Cursor},
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -112,12 +112,7 @@ lazy_static::lazy_static! {
     static ref WEB_EPOCH: (watch::Sender<u64>, watch::Receiver<u64>) = watch::channel(0);
     static ref DISPLAY_HUBS: RwLock<HashMap<usize, Arc<DisplayFrameHub>>> = RwLock::new(HashMap::new());
     static ref FRAME_ENCODER_TX: std_mpsc::SyncSender<RawRgbFrame> = start_jpeg_encoder_worker();
-    static ref HOST_SYSINFO: Mutex<sysinfo::System> = {
-        let mut s = sysinfo::System::new();
-        s.refresh_cpu_usage();
-        s.refresh_memory();
-        Mutex::new(s)
-    };
+    static ref HOST_TELEMETRY: Mutex<HostTelemetryState> = Mutex::new(HostTelemetryState::new());
 }
 
 fn start_jpeg_encoder_worker() -> std_mpsc::SyncSender<RawRgbFrame> {
@@ -379,6 +374,7 @@ pub async fn web_admin_server(server: ServerPtr) {
         }
 
         if let Some(l) = listener.as_mut() {
+            maybe_background_sample_telemetry();
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 let Ok(permit) = semaphore.clone().try_acquire_owned() else {
                     log::warn!("Web management connection limit reached, dropping {}", addr);
@@ -860,6 +856,10 @@ async fn route_http_request(
             Ok(sess) => handle_host_info(stream, &sess).await,
             Err((code, msg)) => write_json_response(stream, code, &[], json!({ "error": msg })).await,
         },
+        ("GET", "/api/host/metrics") => match authenticate_request(peer_ip, head, false, None) {
+            Ok(sess) => handle_host_metrics(stream, &sess).await,
+            Err((code, msg)) => write_json_response(stream, code, &[], json!({ "error": msg })).await,
+        },
         ("POST", "/api/host/sessions/disconnect") => {
             match authenticate_request(peer_ip, head, true, None) {
                 Ok(sess) => handle_disconnect_session(stream, &sess, &body).await,
@@ -879,6 +879,14 @@ async fn route_http_request(
         ("POST", "/api/host/lock-screen") => {
             match authenticate_request(peer_ip, head, true, None) {
                 Ok(_) => handle_lock_screen(stream).await,
+                Err((code, msg)) => {
+                    write_json_response(stream, code, &[], json!({ "error": msg })).await
+                }
+            }
+        }
+        ("POST", "/api/host/reboot") => {
+            match authenticate_request(peer_ip, head, true, None) {
+                Ok(_) => handle_host_reboot(stream, peer_ip, &body).await,
                 Err((code, msg)) => {
                     write_json_response(stream, code, &[], json!({ "error": msg })).await
                 }
@@ -1184,54 +1192,623 @@ fn current_desktop_permissions(session_view_only: bool) -> DesktopPermState {
     evaluate_desktop_permissions_from(&access_mode, enable_kb, enable_cb, session_view_only)
 }
 
-fn collect_local_network_ips() -> Vec<String> {
-    let mut addrs = Vec::new();
+const TELEMETRY_HISTORY_CAPACITY: usize = 60;
+const TELEMETRY_MIN_SAMPLE_MS: u128 = 900;
+const TELEMETRY_BG_SAMPLE_MS: u128 = 2000;
+
+#[derive(Clone)]
+struct TelemetrySnapshot {
+    cpu_brand: String,
+    cpu_cores: usize,
+    cpu_physical_cores: usize,
+    cpu_frequency_mhz: u64,
+    cpu_usage_percent: f32,
+    cpu_per_core: Vec<f32>,
+    os_desc: String,
+    kernel_version: String,
+    uptime_secs: u64,
+    boot_time_unix: u64,
+    load_one: f64,
+    load_five: f64,
+    load_fifteen: f64,
+    mem_total: u64,
+    mem_used: u64,
+    mem_available: u64,
+    swap_total: u64,
+    swap_used: u64,
+    disk_total: u64,
+    disk_used: u64,
+    disk_usage_percent: f32,
+    disk_read_bps: u64,
+    disk_write_bps: u64,
+    disks: Vec<Value>,
+    net_rx_bps: u64,
+    net_tx_bps: u64,
+    net_total_rx: u64,
+    net_total_tx: u64,
+    network_interfaces: Vec<Value>,
+    network_addresses: Vec<String>,
+    history: Vec<Value>,
+}
+
+struct HostTelemetryState {
+    sys: sysinfo::System,
+    networks: sysinfo::Networks,
+    disks: sysinfo::Disks,
+    last_sample_at: Option<Instant>,
+    last_list_refresh_at: Instant,
+    prev_net_rx_total: u64,
+    prev_net_tx_total: u64,
+    prev_disk_read_total: u64,
+    prev_disk_write_total: u64,
+    history: VecDeque<Value>,
+    latest: Option<TelemetrySnapshot>,
+}
+
+impl HostTelemetryState {
+    fn new() -> Self {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu();
+        sys.refresh_memory();
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let (net_rx, net_tx) = sum_non_loopback_network_totals(&networks);
+        let (disk_r, disk_w) = read_cumulative_disk_io_bytes();
+        Self {
+            sys,
+            networks,
+            disks,
+            last_sample_at: None,
+            last_list_refresh_at: Instant::now(),
+            prev_net_rx_total: net_rx,
+            prev_net_tx_total: net_tx,
+            prev_disk_read_total: disk_r,
+            prev_disk_write_total: disk_w,
+            history: VecDeque::with_capacity(TELEMETRY_HISTORY_CAPACITY),
+            latest: None,
+        }
+    }
+}
+
+fn compute_rate_bps(prev: u64, curr: u64, elapsed_secs: f64) -> u64 {
+    if curr <= prev || elapsed_secs < 0.05 {
+        return 0;
+    }
+    (((curr - prev) as f64) / elapsed_secs).round() as u64
+}
+
+fn is_loopback_iface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "lo" || lower == "lo0" || lower.starts_with("loopback")
+}
+
+fn sum_non_loopback_network_totals(networks: &sysinfo::Networks) -> (u64, u64) {
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    for (name, data) in networks.list() {
+        if is_loopback_iface_name(name) {
+            continue;
+        }
+        rx = rx.saturating_add(data.total_received());
+        tx = tx.saturating_add(data.total_transmitted());
+    }
+    (rx, tx)
+}
+
+fn is_primary_linux_block_dev(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("nvme") {
+        if let Some((ctrl, ns)) = rest.split_once('n') {
+            return !ctrl.is_empty()
+                && ctrl.chars().all(|c| c.is_ascii_digit())
+                && !ns.is_empty()
+                && ns.chars().all(|c| c.is_ascii_digit());
+        }
+        return false;
+    }
+    if let Some(rest) = name.strip_prefix("mmcblk") {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    for prefix in ["xvd", "vd", "sd", "hd"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase());
+        }
+    }
+    false
+}
+
+fn parse_linux_proc_diskstats(content: &str) -> (u64, u64) {
+    let mut primary_read = 0u64;
+    let mut primary_write = 0u64;
+    let mut found_primary = false;
+    let mut md_read = 0u64;
+    let mut md_write = 0u64;
+
+    for line in content.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let dev = cols[2];
+        let Ok(sectors_read) = cols[5].parse::<u64>() else {
+            continue;
+        };
+        let Ok(sectors_written) = cols[9].parse::<u64>() else {
+            continue;
+        };
+        if is_primary_linux_block_dev(dev) {
+            found_primary = true;
+            primary_read = primary_read.saturating_add(sectors_read.saturating_mul(512));
+            primary_write = primary_write.saturating_add(sectors_written.saturating_mul(512));
+        } else if let Some(rest) = dev.strip_prefix("md") {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                md_read = md_read.saturating_add(sectors_read.saturating_mul(512));
+                md_write = md_write.saturating_add(sectors_written.saturating_mul(512));
+            }
+        }
+    }
+
+    if found_primary {
+        (primary_read, primary_write)
+    } else {
+        (md_read, md_write)
+    }
+}
+
+fn read_cumulative_disk_io_bytes() -> (u64, u64) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/diskstats") {
+            return parse_linux_proc_diskstats(&content);
+        }
+    }
+    (0, 0)
+}
+
+fn collect_network_interfaces_and_ips(
+    networks: &sysinfo::Networks,
+) -> (Vec<String>, Vec<Value>) {
+    let mut all_ips = Vec::new();
+    let mut iface_ips_map: HashMap<String, Vec<String>> = HashMap::new();
     for iface in default_net::get_interfaces() {
+        let mut ips = Vec::new();
         for ipv4 in iface.ipv4 {
             let ip = ipv4.addr;
             if !ip.is_loopback() && !ip.is_unspecified() {
                 let s = ip.to_string();
-                if !addrs.contains(&s) {
-                    addrs.push(s);
+                if !all_ips.contains(&s) {
+                    all_ips.push(s.clone());
+                }
+                if !ips.contains(&s) {
+                    ips.push(s);
                 }
             }
         }
+        if !ips.is_empty() {
+            iface_ips_map.insert(iface.name.clone(), ips);
+        }
     }
-    addrs
+
+    let mut rows: Vec<(bool, u64, String, Value)> = Vec::new();
+    for (name, data) in networks.list() {
+        if is_loopback_iface_name(name) {
+            continue;
+        }
+        let ips = iface_ips_map.remove(name).unwrap_or_default();
+        let rx = data.total_received();
+        let tx = data.total_transmitted();
+        if ips.is_empty() && rx == 0 && tx == 0 {
+            continue;
+        }
+        rows.push((
+            ips.is_empty(),
+            rx.saturating_add(tx),
+            name.clone(),
+            json!({
+                "name": name,
+                "ips": ips,
+                "rx_bytes": rx,
+                "tx_bytes": tx,
+            }),
+        ));
+    }
+    for (name, ips) in iface_ips_map {
+        if is_loopback_iface_name(&name) {
+            continue;
+        }
+        rows.push((
+            false,
+            0,
+            name.clone(),
+            json!({
+                "name": name,
+                "ips": ips,
+                "rx_bytes": 0,
+                "tx_bytes": 0,
+            }),
+        ));
+    }
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let list = rows.into_iter().take(12).map(|(_, _, _, v)| v).collect();
+    (all_ips, list)
+}
+
+fn collect_mounted_disks_summary(disks: &mut sysinfo::Disks) -> (u64, u64, f32, Vec<Value>) {
+    for d in &mut *disks {
+        d.refresh();
+    }
+    struct RawMount {
+        dev_name: String,
+        mount_point: String,
+        fs_type: String,
+        total: u64,
+        avail: u64,
+        is_removable: bool,
+    }
+    let mut candidates = Vec::new();
+    for d in &*disks {
+        let total = d.total_space();
+        if total == 0 {
+            continue;
+        }
+        let mount_str = d.mount_point().to_string_lossy().into_owned();
+        if mount_str.starts_with("/proc")
+            || mount_str.starts_with("/sys")
+            || mount_str.starts_with("/dev")
+            || mount_str.starts_with("/run/user")
+            || mount_str.starts_with("/var/lib/docker")
+            || mount_str.starts_with("/snap/")
+        {
+            continue;
+        }
+        let fs_type = d.file_system().to_string_lossy().into_owned();
+        let fs_lower = fs_type.to_ascii_lowercase();
+        if matches!(
+            fs_lower.as_str(),
+            "tmpfs"
+                | "devtmpfs"
+                | "squashfs"
+                | "overlay"
+                | "proc"
+                | "sysfs"
+                | "cgroup2"
+                | "autofs"
+                | "efivarfs"
+                | "nsfs"
+                | "tracefs"
+        ) {
+            continue;
+        }
+        candidates.push(RawMount {
+            dev_name: d.name().to_string_lossy().into_owned(),
+            mount_point: mount_str,
+            fs_type,
+            total,
+            avail: d.available_space().min(total),
+            is_removable: d.is_removable(),
+        });
+    }
+    candidates.sort_by(|a, b| {
+        a.mount_point
+            .len()
+            .cmp(&b.mount_point.len())
+            .then_with(|| a.mount_point.cmp(&b.mount_point))
+    });
+
+    let mut seen_volumes: HashMap<(String, u64), usize> = HashMap::new();
+    let mut grouped: Vec<(RawMount, Vec<String>)> = Vec::new();
+    let mut agg_total = 0u64;
+    let mut agg_used = 0u64;
+
+    for m in candidates {
+        let used = m.total.saturating_sub(m.avail);
+        if !m.dev_name.is_empty() {
+            let key = (m.dev_name.clone(), m.total);
+            if let Some(&idx) = seen_volumes.get(&key) {
+                if grouped[idx].1.len() < 3 && !grouped[idx].1.contains(&m.mount_point) {
+                    grouped[idx].1.push(m.mount_point);
+                }
+                continue;
+            }
+            seen_volumes.insert(key, grouped.len());
+        }
+        agg_total = agg_total.saturating_add(m.total);
+        agg_used = agg_used.saturating_add(used);
+        grouped.push((m, Vec::new()));
+    }
+
+    let overall_pct = if agg_total > 0 {
+        ((agg_used as f64 / agg_total as f64) * 100.0) as f32
+    } else {
+        0.0
+    };
+
+    let items: Vec<Value> = grouped
+        .into_iter()
+        .take(10)
+        .map(|(m, submounts)| {
+            let used = m.total.saturating_sub(m.avail);
+            let pct = if m.total > 0 {
+                ((used as f64 / m.total as f64) * 100.0) as f32
+            } else {
+                0.0
+            };
+            json!({
+                "name": m.dev_name,
+                "mount_point": m.mount_point,
+                "submounts": submounts,
+                "fs_type": m.fs_type,
+                "total_bytes": m.total,
+                "used_bytes": used,
+                "available_bytes": m.avail,
+                "usage_percent": (pct * 10.0).round() / 10.0,
+                "is_removable": m.is_removable,
+            })
+        })
+        .collect();
+
+    (
+        agg_total,
+        agg_used,
+        (overall_pct * 10.0).round() / 10.0,
+        items,
+    )
+}
+
+fn sample_host_telemetry(min_interval_ms: u128) -> TelemetrySnapshot {
+    let mut st = HOST_TELEMETRY.lock().unwrap();
+    let now = Instant::now();
+    if let (Some(prev_at), Some(cached)) = (st.last_sample_at, st.latest.as_ref()) {
+        if now.duration_since(prev_at).as_millis() < min_interval_ms {
+            return cached.clone();
+        }
+    }
+
+    let elapsed_secs = st
+        .last_sample_at
+        .map(|t| now.duration_since(t).as_secs_f64())
+        .unwrap_or(0.0);
+    st.last_sample_at = Some(now);
+
+    if now.duration_since(st.last_list_refresh_at) >= Duration::from_secs(15) {
+        st.networks.refresh_list();
+        st.disks.refresh_list();
+        st.last_list_refresh_at = now;
+    }
+
+    st.sys.refresh_cpu();
+    st.sys.refresh_memory();
+    st.networks.refresh();
+
+    let cpus = st.sys.cpus();
+    let cpu_brand = cpus
+        .first()
+        .map(|c| c.brand().trim().to_owned())
+        .unwrap_or_default();
+    let cpu_cores = cpus.len().max(num_cpus::get());
+    let cpu_physical_cores = st.sys.physical_core_count().unwrap_or(cpu_cores);
+    let cpu_frequency_mhz = cpus.first().map(|c| c.frequency()).unwrap_or(0);
+    let cpu_per_core: Vec<f32> = cpus
+        .iter()
+        .map(|c| (c.cpu_usage() * 10.0).round() / 10.0)
+        .collect();
+    let avg_cpu = if cpus.is_empty() {
+        0.0
+    } else {
+        let raw = cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / (cpus.len() as f32);
+        (raw * 10.0).round() / 10.0
+    };
+
+    let os_desc = format!(
+        "{} {}",
+        st.sys.distribution_id(),
+        st.sys.long_os_version().unwrap_or_default()
+    )
+    .trim()
+    .to_owned();
+    let kernel_version = st.sys.kernel_version().unwrap_or_default();
+    let uptime_secs = st.sys.uptime();
+    let boot_time_unix = st.sys.boot_time();
+    let load = st.sys.load_average();
+
+    let mem_total = st.sys.total_memory();
+    let mem_used = st.sys.used_memory();
+    let mem_available = st.sys.available_memory();
+    let swap_total = st.sys.total_swap();
+    let swap_used = st.sys.used_swap();
+
+    let (net_rx_total, net_tx_total) = sum_non_loopback_network_totals(&st.networks);
+    let net_rx_bps = compute_rate_bps(st.prev_net_rx_total, net_rx_total, elapsed_secs);
+    let net_tx_bps = compute_rate_bps(st.prev_net_tx_total, net_tx_total, elapsed_secs);
+    st.prev_net_rx_total = net_rx_total;
+    st.prev_net_tx_total = net_tx_total;
+
+    let (disk_read_bps, disk_write_bps) = {
+        #[cfg(target_os = "linux")]
+        {
+            let (dr, dw) = read_cumulative_disk_io_bytes();
+            let r_bps = compute_rate_bps(st.prev_disk_read_total, dr, elapsed_secs);
+            let w_bps = compute_rate_bps(st.prev_disk_write_total, dw, elapsed_secs);
+            st.prev_disk_read_total = dr;
+            st.prev_disk_write_total = dw;
+            (r_bps, w_bps)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            st.sys.refresh_processes_specifics(
+                sysinfo::ProcessRefreshKind::new().with_disk_usage(),
+            );
+            let mut delta_r = 0u64;
+            let mut delta_w = 0u64;
+            for p in st.sys.processes().values() {
+                let du = p.disk_usage();
+                delta_r = delta_r.saturating_add(du.read_bytes);
+                delta_w = delta_w.saturating_add(du.written_bytes);
+            }
+            if elapsed_secs >= 0.05 {
+                (
+                    ((delta_r as f64) / elapsed_secs).round() as u64,
+                    ((delta_w as f64) / elapsed_secs).round() as u64,
+                )
+            } else {
+                (0, 0)
+            }
+        }
+    };
+
+    let (disk_total, disk_used, disk_usage_percent, disks) =
+        collect_mounted_disks_summary(&mut st.disks);
+    let (network_addresses, network_interfaces) =
+        collect_network_interfaces_and_ips(&st.networks);
+
+    let mem_pct = if mem_total > 0 {
+        (((mem_used as f64 / mem_total as f64) * 1000.0).round() / 10.0) as f32
+    } else {
+        0.0
+    };
+    let swap_pct = if swap_total > 0 {
+        (((swap_used as f64 / swap_total as f64) * 1000.0).round() / 10.0) as f32
+    } else {
+        0.0
+    };
+    let ts_unix = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let point = json!({
+        "ts": ts_unix,
+        "cpu": avg_cpu,
+        "mem": mem_pct,
+        "swap": swap_pct,
+        "disk_pct": disk_usage_percent,
+        "disk_r": disk_read_bps,
+        "disk_w": disk_write_bps,
+        "net_rx": net_rx_bps,
+        "net_tx": net_tx_bps,
+    });
+    if st.history.len() >= TELEMETRY_HISTORY_CAPACITY {
+        st.history.pop_front();
+    }
+    st.history.push_back(point);
+    let history: Vec<Value> = st.history.iter().cloned().collect();
+
+    let snap = TelemetrySnapshot {
+        cpu_brand,
+        cpu_cores,
+        cpu_physical_cores,
+        cpu_frequency_mhz,
+        cpu_usage_percent: avg_cpu,
+        cpu_per_core,
+        os_desc,
+        kernel_version,
+        uptime_secs,
+        boot_time_unix,
+        load_one: (load.one * 100.0).round() / 100.0,
+        load_five: (load.five * 100.0).round() / 100.0,
+        load_fifteen: (load.fifteen * 100.0).round() / 100.0,
+        mem_total,
+        mem_used,
+        mem_available,
+        swap_total,
+        swap_used,
+        disk_total,
+        disk_used,
+        disk_usage_percent,
+        disk_read_bps,
+        disk_write_bps,
+        disks,
+        net_rx_bps,
+        net_tx_bps,
+        net_total_rx: net_rx_total,
+        net_total_tx: net_tx_total,
+        network_interfaces,
+        network_addresses,
+        history,
+    };
+    st.latest = Some(snap.clone());
+    snap
+}
+
+fn maybe_background_sample_telemetry() {
+    let should_sample = {
+        let st = HOST_TELEMETRY.lock().unwrap();
+        match st.last_sample_at {
+            None => true,
+            Some(prev) => prev.elapsed().as_millis() >= TELEMETRY_BG_SAMPLE_MS,
+        }
+    };
+    if should_sample {
+        let _ = sample_host_telemetry(TELEMETRY_BG_SAMPLE_MS);
+    }
+}
+
+fn build_permissions_json() -> Value {
+    json!({
+        "keyboard": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_KEYBOARD),
+        "clipboard": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_CLIPBOARD),
+        "terminal": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_TERMINAL),
+        "file_transfer": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_FILE_TRANSFER),
+        "remote_restart": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_REMOTE_RESTART),
+    })
+}
+
+fn list_web_sessions_json(current_sess: &WebSession) -> Vec<Value> {
+    WEB_SESSIONS
+        .lock()
+        .unwrap()
+        .values()
+        .map(|s| {
+            json!({
+                "id": &s.id[..12],
+                "ip": s.ip.to_string(),
+                "auth_kind": s.auth_kind,
+                "created_at": s.created_at_unix,
+                "current": constant_time_str_eq(&s.id, &current_sess.id),
+            })
+        })
+        .collect()
+}
+
+impl TelemetrySnapshot {
+    fn insert_metrics_fields(&self, map: &mut serde_json::Map<String, Value>) {
+        map.insert("uptime_secs".to_owned(), json!(self.uptime_secs));
+        map.insert("boot_time_unix".to_owned(), json!(self.boot_time_unix));
+        map.insert(
+            "load_avg".to_owned(),
+            json!({
+                "one": self.load_one,
+                "five": self.load_five,
+                "fifteen": self.load_fifteen,
+            }),
+        );
+        map.insert("cpu_usage_percent".to_owned(), json!(self.cpu_usage_percent));
+        map.insert("cpu_per_core".to_owned(), json!(self.cpu_per_core));
+        map.insert("memory_total_bytes".to_owned(), json!(self.mem_total));
+        map.insert("memory_used_bytes".to_owned(), json!(self.mem_used));
+        map.insert("memory_available_bytes".to_owned(), json!(self.mem_available));
+        map.insert("swap_total_bytes".to_owned(), json!(self.swap_total));
+        map.insert("swap_used_bytes".to_owned(), json!(self.swap_used));
+        map.insert("disk_total_bytes".to_owned(), json!(self.disk_total));
+        map.insert("disk_used_bytes".to_owned(), json!(self.disk_used));
+        map.insert("disk_usage_percent".to_owned(), json!(self.disk_usage_percent));
+        map.insert("disk_read_bps".to_owned(), json!(self.disk_read_bps));
+        map.insert("disk_write_bps".to_owned(), json!(self.disk_write_bps));
+        map.insert("disks".to_owned(), json!(self.disks));
+        map.insert("net_rx_bps".to_owned(), json!(self.net_rx_bps));
+        map.insert("net_tx_bps".to_owned(), json!(self.net_tx_bps));
+        map.insert("net_total_rx_bytes".to_owned(), json!(self.net_total_rx));
+        map.insert("net_total_tx_bytes".to_owned(), json!(self.net_total_tx));
+        map.insert("network_interfaces".to_owned(), json!(self.network_interfaces));
+        map.insert("network_addresses".to_owned(), json!(self.network_addresses));
+        map.insert("metrics_history".to_owned(), json!(self.history));
+    }
 }
 
 async fn handle_host_info(stream: &mut TcpStream, current_sess: &WebSession) -> ResultType<()> {
-    let (cpu_brand, cpu_cores, cpu_usage, mem_total, mem_used, os_desc) = {
-        let mut sys = HOST_SYSINFO.lock().unwrap();
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-        let cpus = sys.cpus();
-        let brand = cpus
-            .first()
-            .map(|c| c.brand().trim().to_owned())
-            .unwrap_or_default();
-        let cores = cpus.len().max(num_cpus::get());
-        let avg_cpu = if cpus.is_empty() {
-            0.0
-        } else {
-            cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / (cpus.len() as f32)
-        };
-        let os_str = format!(
-            "{} {}",
-            sys.distribution_id(),
-            sys.long_os_version().unwrap_or_default()
-        )
-        .trim()
-        .to_owned();
-        (
-            brand,
-            cores,
-            avg_cpu,
-            sys.total_memory(),
-            sys.used_memory(),
-            os_str,
-        )
-    };
+    let snap = sample_host_telemetry(TELEMETRY_MIN_SAMPLE_MS);
 
     let (displays_raw, primary_display) = super::display_service::update_get_sync_displays_on_login()
         .await
@@ -1267,63 +1844,176 @@ async fn handle_host_info(stream: &mut TcpStream, current_sess: &WebSession) -> 
         }
     };
 
-    let web_sessions: Vec<Value> = WEB_SESSIONS
-        .lock()
-        .unwrap()
-        .values()
-        .map(|s| {
-            json!({
-                "id": &s.id[..12],
-                "ip": s.ip.to_string(),
-                "auth_kind": s.auth_kind,
-                "created_at": s.created_at_unix,
-                "current": constant_time_str_eq(&s.id, &current_sess.id),
-            })
-        })
-        .collect();
+    let web_sessions = list_web_sessions_json(current_sess);
 
     let home_dir = hbb_common::directories_next::UserDirs::new()
         .map(|u| u.home_dir().to_string_lossy().into_owned())
         .unwrap_or_default();
 
+    let mut payload = serde_json::Map::with_capacity(44);
+    payload.insert("hostname".to_owned(), json!(crate::common::whoami_hostname()));
+    payload.insert("device_id".to_owned(), json!(Config::get_id()));
+    payload.insert("version".to_owned(), json!(crate::VERSION));
+    payload.insert("os".to_owned(), json!(snap.os_desc));
+    payload.insert("kernel_version".to_owned(), json!(snap.kernel_version));
+    payload.insert("arch".to_owned(), json!(std::env::consts::ARCH));
+    payload.insert("username".to_owned(), json!(crate::platform::get_active_username()));
+    payload.insert("cpu_brand".to_owned(), json!(snap.cpu_brand));
+    payload.insert("cpu_cores".to_owned(), json!(snap.cpu_cores));
+    payload.insert("cpu_physical_cores".to_owned(), json!(snap.cpu_physical_cores));
+    payload.insert("cpu_frequency_mhz".to_owned(), json!(snap.cpu_frequency_mhz));
+    snap.insert_metrics_fields(&mut payload);
+    payload.insert(
+        "direct_server_enabled".to_owned(),
+        json!(option2bool(
+            OPTION_DIRECT_SERVER,
+            &Config::get_option(OPTION_DIRECT_SERVER)
+        )),
+    );
+    payload.insert("direct_port".to_owned(), json!(crate::common::get_direct_port()));
+    payload.insert("web_admin_port".to_owned(), json!(crate::common::get_web_admin_port()));
+    payload.insert("access_mode".to_owned(), json!(access_mode));
+    payload.insert("verification_method".to_owned(), json!(verification_method));
+    payload.insert(
+        "temporary_password_enabled".to_owned(),
+        json!(password::temporary_enabled()),
+    );
+    payload.insert(
+        "requires_2fa".to_owned(),
+        json!(crate::auth_2fa::get_2fa(None).is_some()),
+    );
+    payload.insert("permissions".to_owned(), build_permissions_json());
+    payload.insert("displays".to_owned(), json!(displays));
+    payload.insert("primary_display".to_owned(), json!(primary_display));
+    payload.insert(
+        "native_sessions".to_owned(),
+        json!(super::connection::list_active_native_sessions()),
+    );
+    payload.insert("web_sessions".to_owned(), json!(web_sessions));
+    payload.insert("home_dir".to_owned(), json!(home_dir));
+
+    write_json_response(stream, 200, &[], Value::Object(payload)).await
+}
+
+async fn handle_host_metrics(stream: &mut TcpStream, current_sess: &WebSession) -> ResultType<()> {
+    let snap = sample_host_telemetry(TELEMETRY_MIN_SAMPLE_MS);
+    let access_mode = {
+        let m = Config::get_option(keys::OPTION_ACCESS_MODE);
+        if m.is_empty() {
+            "custom".to_owned()
+        } else {
+            m
+        }
+    };
+    let mut payload = serde_json::Map::with_capacity(28);
+    snap.insert_metrics_fields(&mut payload);
+    payload.insert("access_mode".to_owned(), json!(access_mode));
+    payload.insert(
+        "temporary_password_enabled".to_owned(),
+        json!(password::temporary_enabled()),
+    );
+    payload.insert("permissions".to_owned(), build_permissions_json());
+    payload.insert(
+        "native_sessions".to_owned(),
+        json!(super::connection::list_active_native_sessions()),
+    );
+    payload.insert(
+        "web_sessions".to_owned(),
+        json!(list_web_sessions_json(current_sess)),
+    );
+    write_json_response(stream, 200, &[], Value::Object(payload)).await
+}
+
+#[derive(Deserialize, Default)]
+struct RebootHostReq {
+    #[serde(default)]
+    confirm: bool,
+    #[serde(default)]
+    step: u8,
+}
+
+fn validate_reboot_request(
+    remote_restart_allowed: bool,
+    req: &RebootHostReq,
+) -> Result<(), (u16, &'static str)> {
+    if !remote_restart_allowed {
+        return Err((
+            403,
+            "主机当前未开启远程重启权限（处于仅查看模式或安全设置已禁用远程重启）",
+        ));
+    }
+    if !req.confirm || req.step != 2 {
+        return Err((400, "远程重启操作必须完成二次确认"));
+    }
+    Ok(())
+}
+
+fn execute_system_reboot() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        match system_shutdown::reboot() {
+            Ok(_) => {
+                log::info!("System reboot initiated via system_shutdown::reboot()");
+                return;
+            }
+            Err(e) => {
+                log::warn!("system_shutdown::reboot() returned error: {}", e);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(status) = std::process::Command::new("systemctl").arg("reboot").status() {
+                if status.success() {
+                    log::info!("System reboot initiated via systemctl reboot");
+                    return;
+                }
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        match system_shutdown::force_reboot() {
+            Ok(_) => log::info!("System reboot initiated via system_shutdown::force_reboot()"),
+            Err(e) => log::error!("Failed to reboot host: {}", e),
+        }
+    }
+}
+
+async fn handle_host_reboot(
+    stream: &mut TcpStream,
+    peer_ip: IpAddr,
+    body: &[u8],
+) -> ResultType<()> {
+    let Ok(req) = serde_json::from_slice::<RebootHostReq>(body) else {
+        return write_json_response(stream, 400, &[], json!({ "error": "Invalid JSON" })).await;
+    };
+    let can_restart =
+        super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_REMOTE_RESTART);
+    if let Err((code, msg)) = validate_reboot_request(can_restart, &req) {
+        return write_json_response(stream, code, &[], json!({ "error": msg })).await;
+    }
+
+    log::warn!(
+        "Host reboot requested and confirmed (2-step) via Web Management Console from {}",
+        peer_ip
+    );
     write_json_response(
         stream,
         200,
         &[],
         json!({
-            "hostname": crate::common::whoami_hostname(),
-            "device_id": Config::get_id(),
-            "version": crate::VERSION,
-            "os": os_desc,
-            "arch": std::env::consts::ARCH,
-            "username": crate::platform::get_active_username(),
-            "cpu_brand": cpu_brand,
-            "cpu_cores": cpu_cores,
-            "cpu_usage_percent": cpu_usage,
-            "memory_total_bytes": mem_total,
-            "memory_used_bytes": mem_used,
-            "network_addresses": collect_local_network_ips(),
-            "direct_server_enabled": option2bool(OPTION_DIRECT_SERVER, &Config::get_option(OPTION_DIRECT_SERVER)),
-            "direct_port": crate::common::get_direct_port(),
-            "web_admin_port": crate::common::get_web_admin_port(),
-            "access_mode": access_mode,
-            "verification_method": verification_method,
-            "temporary_password_enabled": password::temporary_enabled(),
-            "requires_2fa": crate::auth_2fa::get_2fa(None).is_some(),
-            "permissions": {
-                "keyboard": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_KEYBOARD),
-                "clipboard": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_CLIPBOARD),
-                "terminal": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_TERMINAL),
-                "file_transfer": super::Connection::is_permission_enabled_locally(keys::OPTION_ENABLE_FILE_TRANSFER),
-            },
-            "displays": displays,
-            "primary_display": primary_display,
-            "native_sessions": super::connection::list_active_native_sessions(),
-            "web_sessions": web_sessions,
-            "home_dir": home_dir,
+            "ok": true,
+            "message": "已向主机下发重启指令，系统即将重新启动",
         }),
     )
-    .await
+    .await?;
+
+    std::thread::Builder::new()
+        .name("web-admin-reboot".to_owned())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            execute_system_reboot();
+        })
+        .ok();
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -2502,5 +3192,59 @@ mod tests {
         assert_eq!(blocked.unwrap_err(), "Please try 1 minute later");
         // Cleanup
         super::super::connection::update_login_failure_for_ip_str(test_ip, f, true, 0);
+    }
+
+    #[test]
+    fn telemetry_rate_and_linux_diskstats_avoid_partition_double_counting() {
+        assert_eq!(compute_rate_bps(1000, 3000, 2.0), 1000);
+        assert_eq!(compute_rate_bps(5000, 4000, 2.0), 0); // wrap/reset safety
+        assert_eq!(compute_rate_bps(1000, 3000, 0.01), 0); // sub-50ms guard
+
+        assert!(is_primary_linux_block_dev("nvme0n1"));
+        assert!(!is_primary_linux_block_dev("nvme0n1p1"));
+        assert!(!is_primary_linux_block_dev("nvme0c0n1"));
+        assert!(is_primary_linux_block_dev("sda"));
+        assert!(!is_primary_linux_block_dev("sda1"));
+        assert!(is_primary_linux_block_dev("vda"));
+        assert!(!is_primary_linux_block_dev("vda2"));
+        assert!(is_primary_linux_block_dev("mmcblk0"));
+        assert!(!is_primary_linux_block_dev("mmcblk0p1"));
+
+        let sample = "\
+   7       0 loop0 10 0 80 1 0 0 0 0 0 1 1
+ 259       0 nvme0n1 100 0 2000 50 200 0 4000 80 0 10 130
+ 259       1 nvme0n1p1 10 0 200 5 20 0 400 8 0 1 13
+ 259       2 nvme0n1p2 90 0 1800 45 180 0 3600 72 0 9 117
+   8       0 sda 50 0 1000 20 60 0 500 30 0 5 50
+   8       1 sda1 50 0 1000 20 60 0 500 30 0 5 50
+";
+        let (read_bytes, write_bytes) = parse_linux_proc_diskstats(sample);
+        // Only nvme0n1 (2000, 4000) + sda (1000, 500) counted, times 512 bytes/sector
+        assert_eq!(read_bytes, (2000 + 1000) * 512);
+        assert_eq!(write_bytes, (4000 + 500) * 512);
+    }
+
+    #[test]
+    fn reboot_validation_enforces_permission_and_two_step_confirmation() {
+        // Denied when remote_restart permission is disabled (e.g. view-only mode)
+        assert_eq!(
+            validate_reboot_request(false, &RebootHostReq { confirm: true, step: 2 }).unwrap_err().0,
+            403
+        );
+        // Denied on step 1 or missing confirm flag even when permission is enabled
+        assert_eq!(
+            validate_reboot_request(true, &RebootHostReq { confirm: false, step: 1 }).unwrap_err().0,
+            400
+        );
+        assert_eq!(
+            validate_reboot_request(true, &RebootHostReq { confirm: true, step: 1 }).unwrap_err().0,
+            400
+        );
+        assert_eq!(
+            validate_reboot_request(true, &RebootHostReq { confirm: false, step: 2 }).unwrap_err().0,
+            400
+        );
+        // Allowed only when permission is true AND step == 2 && confirm == true
+        assert!(validate_reboot_request(true, &RebootHostReq { confirm: true, step: 2 }).is_ok());
     }
 }

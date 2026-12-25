@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Blokkeerlijst voor IP-adressen gebruiken"),
+        ("Check for updates", "Controleren op updates"),
+        ("Checking for updates...", "Controleren op updates..."),
+        ("Already up to date", "Al up-to-date"),
+        ("New version available", "Nieuwe versie beschikbaar"),
+        ("Update ready to install", "Update klaar om te installeren"),
+        ("Auto downloading update...", "Update wordt op de achtergrond gedownload..."),
+        ("Install now", "Nu installeren"),
+        ("Enable Web management interface", "Webbeheerinterface inschakelen (Console / Terminal / Web-bureaublad)"),
+        ("Web management port", "Webbeheerpoort"),
+        ("Open Web Console", "Webconsole openen"),
+        ("web_admin_tip", "Start een ingebouwde offline webconsole op de host (standaard uitgeschakeld, TCP-poort 28117) met hostbeheer, webterminal en Web VNC met dezelfde authenticatie en brute-force-beveiliging als de client."),
+        ("web_admin_port_conflict_tip", "De webbeheerpoort mag niet overeenkomen met de poort voor directe IP-toegang."),
     ].iter().cloned().collect();
 }

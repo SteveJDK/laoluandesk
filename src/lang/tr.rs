@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "IP engelleme listesini kullan"),
+        ("Check for updates", "Güncellemeleri denetle"),
+        ("Checking for updates...", "Güncellemeler denetleniyor..."),
+        ("Already up to date", "Zaten güncel"),
+        ("New version available", "Yeni sürüm mevcut"),
+        ("Update ready to install", "Güncelleme yüklemeye hazır"),
+        ("Auto downloading update...", "Güncelleme arka planda indiriliyor..."),
+        ("Install now", "Şimdi yükle"),
+        ("Enable Web management interface", "Web yönetim arayüzünü etkinleştir (Konsol / Terminal / Web Masaüstü)"),
+        ("Web management port", "Web yönetim bağlantı noktası"),
+        ("Open Web Console", "Web Konsolunu Aç"),
+        ("web_admin_tip", "Kontrol edilen ana bilgisayarda yerleşik çevrimdışı Web konsolunu çalıştırır (varsayılan kapalı, TCP 28117); istemciyle aynı kimlik doğrulama ve kaba kuvvet korumasını paylaşarak yönetim, Web terminali ve Web VNC masaüstü sunar."),
+        ("web_admin_port_conflict_tip", "Web yönetim bağlantı noktası doğrudan IP erişim bağlantı noktasıyla aynı olamaz."),
     ].iter().cloned().collect();
 }

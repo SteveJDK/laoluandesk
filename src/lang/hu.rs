@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "IP-tiltólista használata"),
+        ("Enable Web management interface", "Webes felügyeleti felület engedélyezése (Konzol / Terminál / Webes asztal)"),
+        ("Web management port", "Webes felügyeleti port"),
+        ("Open Web Console", "Webkonzol megnyitása"),
+        ("web_admin_tip", "Beépített offline webkonzolt futtat a vezérelt gépen (alapértelmezetten kikapcsolva, TCP 28117) gépkezeléssel, webterminállal és Web VNC asztallal, a klienssel azonos hitelesítéssel és jelszótörés elleni védelemmel."),
+        ("web_admin_port_conflict_tip", "A webes felügyeleti port nem egyezhet meg a közvetlen IP-elérés portjával."),
     ].iter().cloned().collect();
 }

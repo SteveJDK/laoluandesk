@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "استخدام قائمة حظر عناوين IP"),
+        ("Check for updates", "التحقق من التحديثات"),
+        ("Checking for updates...", "جارٍ التحقق من التحديثات..."),
+        ("Already up to date", "أنت على أحدث إصدار"),
+        ("New version available", "يتوفر إصدار جديد"),
+        ("Update ready to install", "التحديث جاهز للتثبيت"),
+        ("Auto downloading update...", "جارٍ تنزيل التحديث في الخلفية..."),
+        ("Install now", "التثبيت الآن"),
+        ("Enable Web management interface", "تمكين واجهة الإدارة عبر الويب (وحدة التحكم / الطرفية / سطح المكتب)"),
+        ("Web management port", "منفذ إدارة الويب"),
+        ("Open Web Console", "فتح وحدة تحكم الويب"),
+        ("web_admin_tip", "تشغيل وحدة تحكم ويب مدمجة دون اتصال على المضيف (معطلة افتراضياً، منفذ TCP 28117) للإدارة والطرفية وسطح مكتب Web VNC بنفس المصادقة والحماية من تخمين كلمة المرور."),
+        ("web_admin_port_conflict_tip", "لا يمكن أن يتعارض منفذ إدارة الويب مع منفذ الوصول المباشر عبر IP."),
     ].iter().cloned().collect();
 }

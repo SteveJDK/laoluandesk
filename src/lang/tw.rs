@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP 黑名單"),
         ("ip_blacklist_tip", "黑名單中的 IP 和 CIDR 網段即使也在白名單中，仍會被拒絕存取。"),
         ("Use IP blacklisting", "封鎖黑名單上的 IP 連線"),
+        ("Check for updates", "檢查更新"),
+        ("Checking for updates...", "正在檢查更新..."),
+        ("Already up to date", "目前已是最新版本"),
+        ("New version available", "發現新版本"),
+        ("Update ready to install", "新版本已自動下載就緒"),
+        ("Auto downloading update...", "正在背景自動下載新版本..."),
+        ("Install now", "立即安裝"),
+        ("Enable Web management interface", "啟用網頁管理介面（Web 控制台 / 終端機 / Web 桌面）"),
+        ("Web management port", "網頁管理連接埠"),
+        ("Open Web Console", "開啟網頁控制台"),
+        ("web_admin_tip", "在被控主機開啟內建離線網頁控制台（預設關閉，預設連接埠 28117），無須安裝用戶端即可使用基本管理、網頁終端機與 Web VNC 桌面，並共享與用戶端同等級的認證與防猜密碼保護。"),
+        ("web_admin_port_conflict_tip", "網頁管理連接埠不可為 0，且不可與用戶端直連連接埠相同。"),
     ].iter().cloned().collect();
 }

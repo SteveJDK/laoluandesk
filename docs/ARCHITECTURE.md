@@ -89,7 +89,7 @@ sequenceDiagram
 
 ### 2.6 内置离线网页管理、网页终端与 Web VNC 子系统（`src/server/web_admin.rs`）
 
-- **单端口 HTTP/1.1 + WebSocket 复用**：`web_admin.rs` 将完整离线单页前端（`src/server/web_admin_ui.html`）与品牌图标直接编译进二进制，无需任何外网或 CDN。同一端口（默认 `28117`）同时承载 REST 管理接口、`/api/ws/terminal`（PTY 终端）与 `/api/ws/desktop`（Web VNC 桌面）。
+- **单端口 HTTP/1.1 + WebSocket 复用与默认主机管理页**：`web_admin.rs` 将完整离线单页前端（`src/server/web_admin_ui.html`，支持浏览器语言自动识别）与品牌图标直接编译进二进制，无需任何外网或 CDN。同一端口（默认 `28117`）同时承载 REST 管理与实时监控接口（`/api/host/info`、`/api/host/metrics`、带 `enable-remote-restart` 权限门禁与二次确认校验的 `/api/host/reboot`）、`/api/ws/terminal`（PTY 终端）与 `/api/ws/desktop`（Web VNC 桌面）。认证成功后默认进入「主机管理」页面展示 CPU / 内存 / 磁盘 I/O 与分区容量 / 网络吞吐四面板实时图表，仅在用户切入「远程桌面」标签页时按需订阅视频流。
 - **零冲突屏幕采集分流**：Web VNC 会话作为标准 `ConnInner` 订阅 `Server` 的 `video_service`（复用 Wayland DRM/PipeWire、X11 SHM、Windows DXGI/GDI、macOS ScreenCaptureKit 单线程采集器，避免多实例指针竞争），在无 Web 桌面订阅者时仅做一次 `AtomicUsize` 检查（零开销），有订阅者时按需异步编码 JPEG 帧推送至浏览器 `<canvas>`。
 - **输入注入与权限对齐**：通过独立输入工作线程调用 `input_service::handle_mouse` 与 `handle_key`（完整兼容 Wayland `uinput` 坐标重映射、X11、Windows、macOS），并在服务端逐帧校验主机 `access-mode`（`view` / `full` / `custom`）、`enable-keyboard`、`enable-clipboard`、`enable-terminal`、`enable-file-transfer` 以及前端会话级「只读观看 / 交互控制」状态。
 

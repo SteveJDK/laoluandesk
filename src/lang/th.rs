@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "ใช้รายการบล็อกที่อยู่ IP"),
+        ("Check for updates", "ตรวจสอบอัปเดต"),
+        ("Checking for updates...", "กำลังตรวจสอบอัปเดต..."),
+        ("Already up to date", "เป็นเวอร์ชันล่าสุดแล้ว"),
+        ("New version available", "มีเวอร์ชันใหม่"),
+        ("Update ready to install", "อัปเดตพร้อมติดตั้งแล้ว"),
+        ("Auto downloading update...", "กำลังดาวน์โหลดอัปเดตในพื้นหลัง..."),
+        ("Install now", "ติดตั้งทันที"),
+        ("Enable Web management interface", "เปิดใช้งานอินเทอร์เฟซจัดการผ่านเว็บ (คอนโซล / เทอร์มินัล / เดสก์ท็อปเว็บ)"),
+        ("Web management port", "พอร์ตจัดการผ่านเว็บ"),
+        ("Open Web Console", "เปิดเว็บคอนโซล"),
+        ("web_admin_tip", "เปิดเว็บคอนโซลออฟไลน์ในตัวบนเครื่องโฮสต์ (ปิดเป็นค่าเริ่มต้น พอร์ต TCP 28117) รองรับการจัดการเครื่อง เทอร์มินัล และ Web VNC พร้อมการยืนยันตัวตนและป้องกันการเดารหัสผ่านเหมือนไคลเอนต์"),
+        ("web_admin_port_conflict_tip", "พอร์ตจัดการผ่านเว็บต้องไม่ซ้ำกับพอร์ตเชื่อมต่อ IP โดยตรง"),
     ].iter().cloned().collect();
 }

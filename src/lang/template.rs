@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", ""),
+        ("Check for updates", ""),
+        ("Checking for updates...", ""),
+        ("Already up to date", ""),
+        ("New version available", ""),
+        ("Update ready to install", ""),
+        ("Auto downloading update...", ""),
+        ("Install now", ""),
+        ("Enable Web management interface", ""),
+        ("Web management port", ""),
+        ("Open Web Console", ""),
+        ("web_admin_tip", ""),
+        ("web_admin_port_conflict_tip", ""),
     ].iter().cloned().collect();
 }

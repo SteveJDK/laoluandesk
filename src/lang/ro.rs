@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Folosește lista de adrese IP blocate"),
+        ("Enable Web management interface", "Activează interfața de administrare Web (Consolă / Terminal / Desktop Web)"),
+        ("Web management port", "Port administrare Web"),
+        ("Open Web Console", "Deschide consola Web"),
+        ("web_admin_tip", "Rulează o consolă Web offline integrată pe gazdă (dezactivată implicit, port TCP 28117) oferind administrare, terminal Web și desktop Web VNC cu aceeași autentificare și protecție anti-brute-force ca aplicația client."),
+        ("web_admin_port_conflict_tip", "Portul de administrare Web nu poate coincide cu portul de acces IP direct."),
     ].iter().cloned().collect();
 }

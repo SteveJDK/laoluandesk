@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Χρήση λίστας αποκλεισμένων διευθύνσεων IP"),
+        ("Enable Web management interface", "Ενεργοποίηση διεπαφής διαχείρισης Web (Κονσόλα / Τερματικό / Επιφάνεια Web)"),
+        ("Web management port", "Θύρα διαχείρισης Web"),
+        ("Open Web Console", "Άνοιγμα κονσόλας Web"),
+        ("web_admin_tip", "Εκτελεί ενσωματωμένη offline κονσόλα Web στον κεντρικό υπολογιστή (απενεργοποιημένη από προεπιλογή, θύρα TCP 28117) με διαχείριση, τερματικό Web και Web VNC με τον ίδιο έλεγχο ταυτότητας και προστασία brute-force."),
+        ("web_admin_port_conflict_tip", "Η θύρα διαχείρισης Web δεν μπορεί να συμπίπτει με τη θύρα άμεσης πρόσβασης IP."),
     ].iter().cloned().collect();
 }

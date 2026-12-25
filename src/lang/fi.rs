@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Käytä IP-osoitteiden estolistaa"),
+        ("Enable Web management interface", "Ota Web-hallintaliittymä käyttöön (Konsoli / Pääte / Web-työpöytä)"),
+        ("Web management port", "Web-hallintaportti"),
+        ("Open Web Console", "Avaa Web-konsoli"),
+        ("web_admin_tip", "Käynnistää sisäisen offline-Web-konsolin isännässä (oletuksena pois, TCP-portti 28117) hallintaan, Web-päätteeseen ja Web VNC -työpöytään samalla todennuksella ja salasanasuojauksella kuin asiakasohjelma."),
+        ("web_admin_port_conflict_tip", "Web-hallintaportti ei voi olla sama kuin suoran IP-yhteyden portti."),
     ].iter().cloned().collect();
 }

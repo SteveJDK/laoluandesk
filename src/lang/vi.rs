@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Sử dụng danh sách chặn IP"),
+        ("Check for updates", "Kiểm tra cập nhật"),
+        ("Checking for updates...", "Đang kiểm tra cập nhật..."),
+        ("Already up to date", "Đã là phiên bản mới nhất"),
+        ("New version available", "Có phiên bản mới"),
+        ("Update ready to install", "Bản cập nhật đã sẵn sàng cài đặt"),
+        ("Auto downloading update...", "Đang tải bản cập nhật trong nền..."),
+        ("Install now", "Cài đặt ngay"),
+        ("Enable Web management interface", "Bật giao diện quản lý Web (Bảng điều khiển / Terminal / Màn hình Web)"),
+        ("Web management port", "Cổng quản lý Web"),
+        ("Open Web Console", "Mở bảng điều khiển Web"),
+        ("web_admin_tip", "Chạy bảng điều khiển Web ngoại tuyến tích hợp trên máy bị điều khiển (mặc định tắt, cổng TCP 28117), cung cấp quản lý máy chủ, Web terminal và Web VNC với cùng cơ chế xác thực và chống dò mật khẩu như ứng dụng."),
+        ("web_admin_port_conflict_tip", "Cổng quản lý Web không được trùng với cổng truy cập IP trực tiếp."),
     ].iter().cloned().collect();
 }

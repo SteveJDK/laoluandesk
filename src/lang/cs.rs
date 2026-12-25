@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Použít seznam blokovaných IP adres"),
+        ("Enable Web management interface", "Povolit webové rozhraní správy (Konzole / Terminál / Webová plocha)"),
+        ("Web management port", "Port webové správy"),
+        ("Open Web Console", "Otevřít webovou konzoli"),
+        ("web_admin_tip", "Spustí vestavěnou offline webovou konzoli na hostiteli (ve výchozím stavu vypnuto, TCP port 28117) se správou, terminálem a Web VNC se stejným ověřováním a ochranou proti hádání hesel jako klient."),
+        ("web_admin_port_conflict_tip", "Port webové správy se nesmí shodovat s portem přímého IP přístupu."),
     ].iter().cloned().collect();
 }

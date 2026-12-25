@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP 차단 목록"),
         ("ip_blacklist_tip", "차단된 IP와 CIDR 서브넷은 화이트리스트에 있더라도 거부됩니다."),
         ("Use IP blacklisting", "IP 차단 목록 사용"),
+        ("Check for updates", "업데이트 확인"),
+        ("Checking for updates...", "업데이트 확인 중..."),
+        ("Already up to date", "이미 최신 버전입니다"),
+        ("New version available", "새 버전 사용 가능"),
+        ("Update ready to install", "새 버전 설치 준비 완료"),
+        ("Auto downloading update...", "백그라운드에서 업데이트 다운로드 중..."),
+        ("Install now", "지금 설치"),
+        ("Enable Web management interface", "웹 관리 인터페이스 사용 (웹 콘솔 / 터미널 / 웹 데스크톱)"),
+        ("Web management port", "웹 관리 포트"),
+        ("Open Web Console", "웹 콘솔 열기"),
+        ("web_admin_tip", "피제어 호스트에서 내장 오프라인 웹 콘솔을 실행합니다(기본 꺼짐, 기본 포트 28117). 클라이언트 설치 없이 호스트 관리, 웹 터미널, 웹 VNC 데스크톱을 제공하며 기본 클라이언트와 동일한 인증 및 무차별 대입 방어를 공유합니다."),
+        ("web_admin_port_conflict_tip", "웹 관리 포트는 직접 IP 액세스 포트와 같을 수 없습니다."),
     ].iter().cloned().collect();
 }

@@ -837,5 +837,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Brug IP-blokeringsliste"),
+        ("Enable Web management interface", "Aktivér webadministrationsgrænseflade (Konsol / Terminal / Web-skrivebord)"),
+        ("Web management port", "Webadministrationsport"),
+        ("Open Web Console", "Åbn webkonsol"),
+        ("web_admin_tip", "Kører en indbygget offline webkonsol på værten (fra som standard, TCP-port 28117) med værtshåndtering, webterminal og Web VNC med samme godkendelse og brute-force-beskyttelse som klienten."),
+        ("web_admin_port_conflict_tip", "Webadministrationsporten må ikke være den samme som porten til direkte IP-adgang."),
     ].iter().cloned().collect();
 }

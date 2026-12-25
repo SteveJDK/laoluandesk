@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "Liste de blocage IP"),
         ("ip_blacklist_tip", "Les IP et sous-réseaux CIDR bloqués sont refusés même s'ils figurent dans la liste blanche."),
         ("Use IP blacklisting", "Utiliser une liste de blocage d’adresses IP"),
+        ("Check for updates", "Vérifier les mises à jour"),
+        ("Checking for updates...", "Recherche de mises à jour..."),
+        ("Already up to date", "Déjà à jour"),
+        ("New version available", "Nouvelle version disponible"),
+        ("Update ready to install", "Mise à jour prête à être installée"),
+        ("Auto downloading update...", "Téléchargement de la mise à jour en arrière-plan..."),
+        ("Install now", "Installer maintenant"),
+        ("Enable Web management interface", "Activer l’interface de gestion Web (Console / Terminal / Bureau Web)"),
+        ("Web management port", "Port de gestion Web"),
+        ("Open Web Console", "Ouvrir la console Web"),
+        ("web_admin_tip", "Exécute une console Web hors ligne intégrée sur l’hôte contrôlé (désactivée par défaut, port TCP 28117) offrant gestion système, terminal Web et bureau Web VNC avec la même authentification et protection anti-force brute que le client."),
+        ("web_admin_port_conflict_tip", "Le port de gestion Web ne peut pas être identique au port d’accès IP direct."),
     ].iter().cloned().collect();
 }

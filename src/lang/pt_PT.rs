@@ -837,5 +837,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", ""),
         ("ip_blacklist_tip", ""),
         ("Use IP blacklisting", "Usar a lista de bloqueio de IP"),
+        ("Check for updates", "Procurar atualizações"),
+        ("Checking for updates...", "A procurar atualizações..."),
+        ("Already up to date", "Já está atualizado"),
+        ("New version available", "Nova versão disponível"),
+        ("Update ready to install", "Atualização pronta a instalar"),
+        ("Auto downloading update...", "A transferir atualização em segundo plano..."),
+        ("Install now", "Instalar agora"),
+        ("Enable Web management interface", "Ativar interface de gestão Web (Consola / Terminal / Ambiente de Trabalho Web)"),
+        ("Web management port", "Porta de gestão Web"),
+        ("Open Web Console", "Abrir Consola Web"),
+        ("web_admin_tip", "Executa uma consola Web offline integrada no anfitrião controlado (desativada por predefinição, porta TCP 28117) com gestão, terminal Web e ambiente de trabalho Web VNC com a mesma autenticação e proteção anti-força bruta do cliente."),
+        ("web_admin_port_conflict_tip", "A porta de gestão Web não pode coincidir com a porta de acesso direto por IP."),
     ].iter().cloned().collect();
 }

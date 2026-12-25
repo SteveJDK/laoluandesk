@@ -375,6 +375,186 @@ input:focus, select:focus { border-color: var(--gold); }
   margin-top: 4px;
 }
 .bar-fill { height: 100%; background: var(--gold); border-radius: 99px; transition: width 0.25s; }
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.err { background: var(--danger); }
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.chart-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 14px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chart-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--gold-hover);
+}
+.chart-val {
+  font-family: monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.chart-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-height: 16px;
+  flex-wrap: wrap;
+}
+.legend-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.telemetry-canvas {
+  width: 100%;
+  height: 110px;
+  display: block;
+  border-radius: 7px;
+  background: #111620;
+  border: 1px solid rgba(42,52,70,0.55);
+}
+.partition-list, .iface-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.partition-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.partition-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.partition-top span:first-child {
+  font-family: monospace;
+  color: var(--text);
+  font-weight: 600;
+}
+.partition-top span:last-child {
+  font-family: monospace;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.iface-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed rgba(42,52,70,0.6);
+}
+.iface-row:last-child { border-bottom: none; padding-bottom: 0; }
+
+/* Two-Step Reboot Confirmation Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.76);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  z-index: 90;
+}
+.modal-backdrop.open { display: flex; }
+.modal-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--bg-card);
+  border: 1px solid rgba(229, 83, 83, 0.5);
+  border-radius: 13px;
+  padding: 20px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ff8b8b;
+}
+.reboot-warn-box {
+  background: rgba(229, 83, 83, 0.1);
+  border: 1px solid rgba(229, 83, 83, 0.32);
+  border-radius: 9px;
+  padding: 11px 13px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  margin: 10px 0 14px;
+}
+.confirm-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 14px;
+}
+.confirm-check-label input[type="checkbox"] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--danger);
+  cursor: pointer;
+}
+button.danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  font-weight: 600;
+}
+button.danger-solid:hover:not(:disabled) {
+  background: #f06262;
+  border-color: #f06262;
+  color: #fff;
+}
 table.data-table {
   width: 100%;
   border-collapse: collapse;
@@ -417,10 +597,16 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
   <div class="login-card">
     <div class="login-brand">
       <img src="/logo.png" alt="laoluandesk">
-      <div>
+      <div style="flex:1; min-width:0;">
         <h1 id="login-host-title">老乱远程 · 网页管理</h1>
         <p>无中心局域网 / Tailscale 直连控制台</p>
       </div>
+      <select class="web-lang-select" aria-label="Language" style="padding:4px 7px; font-size:12px;">
+        <option value="auto">Auto</option>
+        <option value="zh-cn">简体</option>
+        <option value="zh-tw">繁體</option>
+        <option value="en">EN</option>
+      </select>
     </div>
     <div id="login-alert" class="login-msg"></div>
     <form id="login-form">
@@ -448,17 +634,23 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       <span class="badge info host-sub" id="top-access-badge">加载中</span>
     </div>
     <nav class="nav-tabs">
-      <button type="button" class="nav-tab active" data-tab="desktop">远程桌面</button>
+      <button type="button" class="nav-tab active" data-tab="manage">主机管理</button>
       <button type="button" class="nav-tab" data-tab="terminal">网页终端</button>
-      <button type="button" class="nav-tab" data-tab="manage">主机管理与文件</button>
+      <button type="button" class="nav-tab" data-tab="desktop">远程桌面</button>
     </nav>
     <div class="topbar-right">
+      <select class="web-lang-select" aria-label="Language" style="padding:4px 7px; font-size:12px;">
+        <option value="auto">Auto</option>
+        <option value="zh-cn">简体</option>
+        <option value="zh-tw">繁體</option>
+        <option value="en">EN</option>
+      </select>
       <button type="button" id="btn-logout" class="danger">退出</button>
     </div>
   </header>
 
-  <!-- TAB 1: WEB DESKTOP (WEB VNC) -->
-  <section id="tab-desktop" class="tab-panel active">
+  <!-- TAB: WEB DESKTOP (WEB VNC) -->
+  <section id="tab-desktop" class="tab-panel">
     <div class="vnc-toolbar">
       <div class="seg-group" title="与客户端一致的只读/控制切换；当被控主机设为仅查看时强制只读">
         <button type="button" id="btn-mode-view" class="seg-btn">只读观看</button>
@@ -542,9 +734,69 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     </div>
   </section>
 
-  <!-- TAB 3: HOST MANAGEMENT & FILE MANAGER -->
-  <section id="tab-manage" class="tab-panel">
+  <!-- TAB 1 (DEFAULT): HOST MANAGEMENT, REAL-TIME TELEMETRY & FILE MANAGER -->
+  <section id="tab-manage" class="tab-panel active">
     <div class="mgmt-scroll">
+      <!-- Real-Time 4-Panel Telemetry Charts -->
+      <div class="charts-grid">
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">CPU 实时使用率</span>
+            <span class="chart-val" id="val-chart-cpu">0.0%</span>
+          </div>
+          <div class="chart-sub">
+            <span id="sub-chart-cpu-cores">-</span>
+            <span id="sub-chart-cpu-load">-</span>
+          </div>
+          <canvas id="chart-cpu" class="telemetry-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">内存与交换空间</span>
+            <span class="chart-val" id="val-chart-mem">0.0%</span>
+          </div>
+          <div class="chart-sub">
+            <span class="legend-inline">
+              <span class="legend-item"><i class="legend-dot" style="background:#d4a853;"></i><span>内存</span></span>
+              <span class="legend-item"><i class="legend-dot" style="background:#58a6ff;"></i><span>Swap</span></span>
+            </span>
+            <span id="sub-chart-mem-detail">-</span>
+          </div>
+          <canvas id="chart-mem" class="telemetry-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">磁盘读写与占用</span>
+            <span class="chart-val" id="val-chart-disk">0 B/s</span>
+          </div>
+          <div class="chart-sub">
+            <span class="legend-inline">
+              <span class="legend-item"><i class="legend-dot" style="background:#3fb950;"></i><span>读取</span></span>
+              <span class="legend-item"><i class="legend-dot" style="background:#e3b341;"></i><span>写入</span></span>
+            </span>
+            <span id="sub-chart-disk-detail">-</span>
+          </div>
+          <canvas id="chart-disk" class="telemetry-canvas"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">网络实时吞吐</span>
+            <span class="chart-val" id="val-chart-net">0 B/s</span>
+          </div>
+          <div class="chart-sub">
+            <span class="legend-inline">
+              <span class="legend-item"><i class="legend-dot" style="background:#58a6ff;"></i><span>下行 ↓</span></span>
+              <span class="legend-item"><i class="legend-dot" style="background:#d4a853;"></i><span>上行 ↑</span></span>
+            </span>
+            <span id="sub-chart-net-detail">-</span>
+          </div>
+          <canvas id="chart-net" class="telemetry-canvas"></canvas>
+        </div>
+      </div>
+
       <div class="mgmt-grid">
         <div class="card">
           <div class="card-header">
@@ -556,20 +808,24 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">网络端点与快捷管理</span>
+            <span class="card-title">磁盘分区与网络接口</span>
           </div>
+          <div class="partition-list" id="host-disks-list" style="margin-bottom:12px;"></div>
           <div class="kv-list" id="host-net-kv"></div>
-          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" id="btn-rotate-temp-pw">刷新临时密码</button>
-            <button type="button" id="btn-host-lock">锁定主机屏幕</button>
-          </div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <span class="card-title">访问控制与安全策略</span>
+            <span class="card-title">访问控制与主机操作</span>
           </div>
           <div class="kv-list" id="host-perm-kv"></div>
+          <div style="margin-top:13px; padding-top:12px; border-top:1px solid rgba(42,52,70,0.65); display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="btn-goto-desktop" class="primary">进入远程桌面</button>
+            <button type="button" id="btn-goto-terminal">打开网页终端</button>
+            <button type="button" id="btn-rotate-temp-pw">刷新临时密码</button>
+            <button type="button" id="btn-host-lock">锁定主机屏幕</button>
+            <button type="button" id="btn-host-reboot" class="danger" title="重启被控主机（需开启远程重启权限并完成二次确认）">重启主机</button>
+          </div>
         </div>
       </div>
 
@@ -628,6 +884,47 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       </div>
     </div>
   </section>
+</div>
+
+<!-- Two-Step Confirmed Host Reboot Modal -->
+<div id="reboot-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="modal-title">重启被控主机</span>
+      <span class="badge err" id="reboot-step-badge">二次确认 · 第 1 / 2 步</span>
+    </div>
+    <div class="kv-list" style="margin-bottom:8px;">
+      <div class="kv-row"><span>目标主机</span><span id="reboot-target-host">-</span></div>
+      <div class="kv-row"><span>当前活动连接</span><span id="reboot-active-conns">0</span></div>
+    </div>
+
+    <div id="reboot-step1-panel">
+      <div class="reboot-warn-box">
+        即将向被控主机发送操作系统级重启指令。重启将立即中断所有正在进行的客户端远程连接、网页终端与文件传输，并关闭主机上未保存的程序。
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" id="btn-reboot-cancel-1">取消</button>
+        <button type="button" id="btn-reboot-next" class="danger">下一步：继续二次确认</button>
+      </div>
+    </div>
+
+    <div id="reboot-step2-panel" style="display:none;">
+      <div class="reboot-warn-box">
+        请完成最终确认：重启过程中主机将暂时离线，待系统重新启动完成后老乱远程服务会自动恢复连接能力。
+      </div>
+      <label class="confirm-check-label" for="chk-reboot-confirm">
+        <input type="checkbox" id="chk-reboot-confirm">
+        <span>我已确认被控主机无未保存的重要工作，知晓重启将立即中断所有远程会话</span>
+      </label>
+      <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <button type="button" id="btn-reboot-back">返回上一步</button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" id="btn-reboot-cancel-2">取消</button>
+          <button type="button" id="btn-reboot-exec" class="danger-solid" disabled>确认立即重启主机</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div id="toast"></div>
@@ -703,8 +1000,11 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
   // --- Global App State ---
   let csrfToken = "";
   let hostInfo = null;
-  let activeTab = "desktop";
+  let activeTab = "manage";
   let toastTimer = null;
+  let metricsTimer = null;
+  let metricsPollBusy = false;
+  let metricsHistory = [];
 
   function showToast(msg) {
     const el = document.getElementById("toast");
@@ -748,6 +1048,9 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
   function enterLoginView(msg) {
     stopDesktopWs();
     stopTerminalWs();
+    stopMetricsPolling();
+    closeRebootModal();
+    activeTab = "manage";
     csrfToken = "";
     appView.style.display = "none";
     loginView.style.display = "flex";
@@ -842,8 +1145,9 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
   async function enterAppView() {
     loginView.style.display = "none";
     appView.style.display = "flex";
+    activeTab = "manage";
     await loadHostInfo();
-    switchTab(activeTab);
+    switchTab("manage", true);
   }
 
   // --- Tabs Navigation ---
@@ -851,7 +1155,7 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  function switchTab(tab) {
+  function switchTab(tab, skipImmediateHostLoad) {
     activeTab = tab;
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.getElementById("tab-desktop").classList.toggle("active", tab === "desktop");
@@ -872,10 +1176,14 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       }, 50);
     }
     if (tab === "manage") {
-      loadHostInfo();
+      if (!skipImmediateHostLoad) loadHostInfo();
+      startMetricsPolling();
+      requestAnimationFrame(redrawAllTelemetryCharts);
       if (hostInfo && hostInfo.permissions && hostInfo.permissions.file_transfer) {
         loadFsDir(currentFsPath || "");
       }
+    } else {
+      stopMetricsPolling();
     }
   }
 
@@ -1905,7 +2213,7 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
   });
 
   // =========================================================================
-  // 3. HOST MANAGEMENT & FILE MANAGER
+  // 3. HOST MANAGEMENT, REAL-TIME TELEMETRY CHARTS, 2-STEP REBOOT & FILES
   // =========================================================================
   let currentFsPath = "";
 
@@ -1931,8 +2239,386 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
   }
 
+  function fmtRate(bps) {
+    return `${fmtBytes(bps || 0)}/s`;
+  }
+
+  function fmtUptime(secs) {
+    secs = Math.max(0, Math.floor(Number(secs) || 0));
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    if (typeof currentWebLang !== "undefined" && currentWebLang === "en") {
+      if (d > 0) return `${d}d ${h}h ${m}m`;
+      if (h > 0) return `${h}h ${m}m`;
+      return `${m}m`;
+    }
+    const hourWord = (typeof currentWebLang !== "undefined" && currentWebLang === "zh-tw") ? "小時" : "小时";
+    if (d > 0) return `${d}天 ${h}${hourWord} ${m}分`;
+    if (h > 0) return `${h}${hourWord} ${m}分`;
+    return `${m}分`;
+  }
+
+  function barClassForPct(pct) {
+    if (pct >= 92) return "bar-fill err";
+    if (pct >= 80) return "bar-fill warn";
+    return "bar-fill";
+  }
+
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  // --- HiDPI Real-Time Time-Series Canvas Chart Renderer ---
+  function drawTimeSeriesChart(canvasId, seriesList, opts) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(120, Math.floor(rect.width || 260));
+    const cssH = Math.max(70, Math.floor(rect.height || 110));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const maxSamples = 60;
+    let yMax = opts && opts.fixedMax ? opts.fixedMax : 0;
+    if (!yMax) {
+      let peak = 0;
+      for (const s of seriesList) {
+        for (const v of (s.values || [])) {
+          if (v > peak) peak = v;
+        }
+      }
+      const floorVal = (opts && opts.minScale) || (64 * 1024);
+      yMax = Math.max(floorVal, peak * 1.2);
+    }
+
+    const padTop = 16;
+    const padBottom = 6;
+    const padLeft = 4;
+    const padRight = 5;
+    const plotW = Math.max(10, cssW - padLeft - padRight);
+    const plotH = Math.max(10, cssH - padTop - padBottom);
+
+    // Subtle horizontal gridlines (25%, 50%, 75%)
+    ctx.strokeStyle = "rgba(147, 160, 180, 0.13)";
+    ctx.lineWidth = 1;
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const gy = Math.round(padTop + plotH * (1 - frac)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, gy);
+      ctx.lineTo(padLeft + plotW, gy);
+      ctx.stroke();
+    }
+
+    // Top-left Y-axis scale ceiling label
+    const scaleLabel = (opts && opts.scaleFormatter)
+      ? opts.scaleFormatter(yMax)
+      : `${Math.round(yMax)}%`;
+    ctx.fillStyle = "rgba(147, 160, 180, 0.72)";
+    ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillText(`MAX ${scaleLabel}`, padLeft + 4, 11.5);
+
+    const stepX = plotW / (maxSamples - 1);
+    seriesList.forEach((s, sIdx) => {
+      const vals = (s.values || []).slice(-maxSamples);
+      if (!vals.length) return;
+      const offsetIdx = maxSamples - vals.length;
+      const pts = vals.map((raw, i) => {
+        const clamped = Math.max(0, Math.min(yMax, Number(raw) || 0));
+        const x = padLeft + (offsetIdx + i) * stepX;
+        const y = padTop + plotH * (1 - clamped / yMax);
+        return [x, y];
+      });
+
+      if (s.fill && pts.length >= 2) {
+        const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+        grad.addColorStop(0, s.fillTop || "rgba(212, 168, 83, 0.30)");
+        grad.addColorStop(1, "rgba(17, 22, 32, 0.01)");
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], padTop + plotH);
+        for (const [x, y] of pts) ctx.lineTo(x, y);
+        ctx.lineTo(pts[pts.length - 1][0], padTop + plotH);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      if (pts.length === 1) {
+        ctx.moveTo(padLeft, pts[0][1]);
+        ctx.lineTo(pts[0][0], pts[0][1]);
+      } else {
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      }
+      ctx.strokeStyle = s.color || "#d4a853";
+      ctx.lineWidth = sIdx === 0 ? 1.85 : 1.45;
+      if (s.dashed) ctx.setLineDash([4, 3]);
+      else ctx.setLineDash([]);
+      ctx.lineJoin = "round";
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Live endpoint dot
+      const last = pts[pts.length - 1];
+      ctx.beginPath();
+      ctx.arc(last[0], last[1], 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = s.color || "#d4a853";
+      ctx.fill();
+    });
+
+    ctx.restore();
+  }
+
+  function redrawAllTelemetryCharts() {
+    if (activeTab !== "manage") return;
+    const hist = Array.isArray(metricsHistory) ? metricsHistory : [];
+    drawTimeSeriesChart("chart-cpu", [
+      {
+        values: hist.map((p) => p.cpu || 0),
+        color: "#d4a853",
+        fill: true,
+        fillTop: "rgba(212, 168, 83, 0.30)"
+      }
+    ], { fixedMax: 100 });
+
+    drawTimeSeriesChart("chart-mem", [
+      {
+        values: hist.map((p) => p.mem || 0),
+        color: "#d4a853",
+        fill: true,
+        fillTop: "rgba(212, 168, 83, 0.25)"
+      },
+      {
+        values: hist.map((p) => p.swap || 0),
+        color: "#58a6ff",
+        dashed: true
+      }
+    ], { fixedMax: 100 });
+
+    drawTimeSeriesChart("chart-disk", [
+      {
+        values: hist.map((p) => p.disk_r || 0),
+        color: "#3fb950",
+        fill: true,
+        fillTop: "rgba(63, 185, 80, 0.24)"
+      },
+      {
+        values: hist.map((p) => p.disk_w || 0),
+        color: "#e3b341",
+        fill: false
+      }
+    ], { minScale: 64 * 1024, scaleFormatter: fmtRate });
+
+    drawTimeSeriesChart("chart-net", [
+      {
+        values: hist.map((p) => p.net_rx || 0),
+        color: "#58a6ff",
+        fill: true,
+        fillTop: "rgba(88, 166, 255, 0.25)"
+      },
+      {
+        values: hist.map((p) => p.net_tx || 0),
+        color: "#d4a853",
+        fill: false
+      }
+    ], { minScale: 64 * 1024, scaleFormatter: fmtRate });
+  }
+
+  window.addEventListener("resize", () => {
+    if (activeTab === "manage") requestAnimationFrame(redrawAllTelemetryCharts);
+  });
+
+  function renderActiveSessionsTable(d) {
+    const rows = [];
+    (d.native_sessions || []).forEach((s) => {
+      rows.push(`<tr>
+        <td><span class="badge info">客户端 (${esc(s.conn_type)})</span></td>
+        <td style="font-family:monospace;">${esc(s.peer_id)} (#${s.conn_id})</td>
+        <td>${esc(s.peer_name || "-")}</td>
+        <td><button type="button" class="danger btn-kick-native" data-id="${s.conn_id}">断开</button></td>
+      </tr>`);
+    });
+    (d.web_sessions || []).forEach((s) => {
+      rows.push(`<tr>
+        <td><span class="badge ok">网页控制台</span></td>
+        <td style="font-family:monospace;">${esc(s.ip)}</td>
+        <td>${esc(s.auth_kind)}${s.current ? " (当前会话)" : ""}</td>
+        <td>${s.current ? "-" : `<button type="button" class="danger btn-kick-web" data-sid="${esc(s.id)}">踢出</button>`}</td>
+      </tr>`);
+    });
+    document.getElementById("sessions-tbody").innerHTML = rows.length
+      ? rows.join("")
+      : '<tr><td colspan="4" style="color:var(--text-muted);">暂无其他远程连接</td></tr>';
+
+    document.querySelectorAll(".btn-kick-native").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await apiFetch("/api/host/sessions/disconnect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "native", conn_id: Number(b.dataset.id) })
+        });
+        showToast("已断开客户端连接");
+        loadHostInfo();
+      });
+    });
+    document.querySelectorAll(".btn-kick-web").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await apiFetch("/api/host/sessions/disconnect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "web", session_id: b.dataset.sid })
+        });
+        showToast("已移除网页会话");
+        loadHostInfo();
+      });
+    });
+  }
+
+  function renderHostTelemetry(d) {
+    if (!d) return;
+    if (Array.isArray(d.metrics_history) && d.metrics_history.length > 0) {
+      metricsHistory = d.metrics_history;
+    }
+
+    const cpuPctNum = Number(d.cpu_usage_percent || 0);
+    const memTotal = Number(d.memory_total_bytes || 0);
+    const memUsed = Number(d.memory_used_bytes || 0);
+    const memPctNum = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
+    const swapTotal = Number(d.swap_total_bytes || 0);
+    const swapUsed = Number(d.swap_used_bytes || 0);
+    const swapPctNum = swapTotal > 0 ? Math.round((swapUsed / swapTotal) * 100) : 0;
+    const diskTotal = Number(d.disk_total_bytes || 0);
+    const diskUsed = Number(d.disk_used_bytes || 0);
+    const diskPctNum = Number(d.disk_usage_percent || 0);
+    const load = d.load_avg || { one: 0, five: 0, fifteen: 0 };
+
+    // Top 4 Chart Header Metrics
+    document.getElementById("val-chart-cpu").textContent = `${cpuPctNum.toFixed(1)}%`;
+    const physCores = d.cpu_physical_cores || d.cpu_cores || "-";
+    const logCores = d.cpu_cores || "-";
+    const freqTxt = d.cpu_frequency_mhz ? ` · ${d.cpu_frequency_mhz} MHz` : "";
+    document.getElementById("sub-chart-cpu-cores").textContent = `${physCores}C / ${logCores}T${freqTxt}`;
+    document.getElementById("sub-chart-cpu-load").textContent = `负载 ${Number(load.one || 0).toFixed(2)} / ${Number(load.five || 0).toFixed(2)} / ${Number(load.fifteen || 0).toFixed(2)}`;
+
+    document.getElementById("val-chart-mem").textContent = `${memPctNum.toFixed(1)}%`;
+    document.getElementById("sub-chart-mem-detail").textContent =
+      `${fmtBytes(memUsed)} / ${fmtBytes(memTotal)}` + (swapTotal > 0 ? ` · Swap ${swapPctNum}%` : "");
+
+    document.getElementById("val-chart-disk").textContent =
+      `↓ ${fmtRate(d.disk_read_bps)} · ↑ ${fmtRate(d.disk_write_bps)}`;
+    document.getElementById("sub-chart-disk-detail").textContent =
+      diskTotal > 0 ? `${fmtBytes(diskUsed)} / ${fmtBytes(diskTotal)} (${diskPctNum.toFixed(1)}%)` : "-";
+
+    document.getElementById("val-chart-net").textContent =
+      `↓ ${fmtRate(d.net_rx_bps)} · ↑ ${fmtRate(d.net_tx_bps)}`;
+    document.getElementById("sub-chart-net-detail").textContent =
+      `总收 ${fmtBytes(d.net_total_rx_bytes)} · 总发 ${fmtBytes(d.net_total_tx_bytes)}`;
+
+    redrawAllTelemetryCharts();
+
+    // Card 1: Host System & Hardware Resources
+    const displaysArr = Array.isArray(d.displays) ? d.displays : [];
+    const dispSummary = displaysArr.length
+      ? `${displaysArr.length} (${displaysArr.map((x) => `${x.width}×${x.height}`).join(", ")})`
+      : "-";
+    const cpuRound = Math.min(100, Math.round(cpuPctNum));
+    const memRound = Math.min(100, Math.round(memPctNum));
+    document.getElementById("host-sys-kv").innerHTML = `
+      <div class="kv-row"><span>主机名称</span><span>${esc(d.hostname)}</span></div>
+      <div class="kv-row"><span>设备 ID</span><span>${esc(d.device_id || "-")}</span></div>
+      <div class="kv-row"><span>操作系统</span><span>${esc(d.os)} (${esc(d.arch)})</span></div>
+      <div class="kv-row"><span>内核版本</span><span>${esc(d.kernel_version || "-")}</span></div>
+      <div class="kv-row"><span>系统运行时长</span><span>${esc(fmtUptime(d.uptime_secs))}</span></div>
+      <div class="kv-row"><span>桌面用户 / 版本</span><span>${esc(d.username)} · v${esc(d.version)}</span></div>
+      <div class="kv-row"><span>在线显示器</span><span>${esc(dispSummary)}</span></div>
+      <div class="kv-row"><span>处理器 (${logCores} 核)</span><span>${cpuPctNum.toFixed(1)}% · ${esc(d.cpu_brand)}</span></div>
+      <div class="bar-track"><div class="${barClassForPct(cpuRound)}" style="width:${cpuRound}%;"></div></div>
+      <div class="kv-row" style="margin-top:4px;"><span>物理内存</span><span>${fmtBytes(memUsed)} / ${fmtBytes(memTotal)} (${memRound}%)</span></div>
+      <div class="bar-track"><div class="${barClassForPct(memRound)}" style="width:${memRound}%;"></div></div>
+      ${swapTotal > 0 ? `<div class="kv-row" style="margin-top:4px;"><span>交换空间 (Swap)</span><span>${fmtBytes(swapUsed)} / ${fmtBytes(swapTotal)} (${swapPctNum}%)</span></div>` : ""}
+    `;
+
+    // Card 2: Disk Partitions & Network Interfaces
+    const disks = Array.isArray(d.disks) ? d.disks : [];
+    document.getElementById("host-disks-list").innerHTML = disks.length
+      ? disks.map((dk) => {
+          const pct = Math.min(100, Math.max(0, Number(dk.usage_percent || 0)));
+          const sub = (Array.isArray(dk.submounts) && dk.submounts.length)
+            ? ` (+${dk.submounts.join(", ")})`
+            : "";
+          const fsBadge = dk.fs_type ? ` [${dk.fs_type}]` : "";
+          return `<div class="partition-item">
+            <div class="partition-top">
+              <span>${esc(dk.mount_point + sub + fsBadge)}</span>
+              <span>${fmtBytes(dk.used_bytes)} / ${fmtBytes(dk.total_bytes)} (${pct.toFixed(1)}%)</span>
+            </div>
+            <div class="bar-track"><div class="${barClassForPct(pct)}" style="width:${pct}%;"></div></div>
+          </div>`;
+        }).join("")
+      : `<div class="kv-row"><span>磁盘存储</span><span>${fmtBytes(diskUsed)} / ${fmtBytes(diskTotal)}</span></div>`;
+
+    const ifaces = Array.isArray(d.network_interfaces) ? d.network_interfaces : [];
+    const ifaceHtml = ifaces.length
+      ? `<div class="iface-list" style="margin-bottom:8px;">` + ifaces.map((ifc) => {
+          const ipTxt = (ifc.ips && ifc.ips.length) ? ifc.ips.join(", ") : "-";
+          return `<div class="iface-row">
+            <span style="font-family:monospace; color:var(--text);"><strong>${esc(ifc.name)}</strong> · ${esc(ipTxt)}</span>
+            <span style="font-family:monospace; color:var(--text-muted); font-size:11.5px;">↓${fmtBytes(ifc.rx_bytes)} ↑${fmtBytes(ifc.tx_bytes)}</span>
+          </div>`;
+        }).join("") + `</div>`
+      : `<div class="kv-row"><span>本机 / Tailscale IP</span><span>${esc((d.network_addresses || []).join(", ") || "-")}</span></div>`;
+
+    document.getElementById("host-net-kv").innerHTML = `
+      ${ifaceHtml}
+      <div class="kv-row"><span>客户端直连端口 (TCP)</span><span>${d.direct_server_enabled ? d.direct_port : "已关闭"}</span></div>
+      <div class="kv-row"><span>网页管理端口 (TCP)</span><span>${d.web_admin_port}</span></div>
+      <div class="kv-row"><span>局域网发现端口 (UDP)</span><span>28119</span></div>
+    `;
+
+    // Card 3: Access Control, Permissions & Host Power/Security Actions
+    const p = d.permissions || {};
+    hostCanControl = !!p.keyboard;
+    hostCanClipboard = !!p.clipboard;
+    const canReboot = !!p.remote_restart;
+    updateTopAccessBadge(d.access_mode, hostCanControl);
+    updateVncModeUi();
+
+    document.getElementById("btn-rotate-temp-pw").disabled = !d.temporary_password_enabled || !hostCanControl;
+    document.getElementById("btn-host-lock").disabled = !hostCanControl;
+    document.getElementById("btn-host-reboot").disabled = !canReboot;
+
+    const badge = (ok) => ok ? '<span class="badge ok">允许</span>' : '<span class="badge err">禁止</span>';
+    document.getElementById("host-perm-kv").innerHTML = `
+      <div class="kv-row"><span>访问模式</span><span>${esc(d.access_mode || "custom")}</span></div>
+      <div class="kv-row"><span>密码验证方式</span><span>${esc(d.verification_method)}</span></div>
+      <div class="kv-row"><span>双重验证 (2FA)</span><span>${d.requires_2fa ? '<span class="badge ok">已启用</span>' : '<span class="badge info">未启用</span>'}</span></div>
+      <div class="kv-row"><span>键鼠远程控制</span><span>${badge(p.keyboard)}</span></div>
+      <div class="kv-row"><span>剪贴板同步</span><span>${badge(p.clipboard)}</span></div>
+      <div class="kv-row"><span>网页终端 (PTY)</span><span>${badge(p.terminal)}</span></div>
+      <div class="kv-row"><span>文件浏览与传输</span><span>${badge(p.file_transfer)}</span></div>
+      <div class="kv-row"><span>远程重启主机</span><span>${badge(p.remote_restart)}</span></div>
+    `;
+
+    renderActiveSessionsTable(d);
+
+    const fsOk = !!p.file_transfer;
+    document.getElementById("fs-disabled-msg").style.display = fsOk ? "none" : "block";
+    document.getElementById("fs-table-wrap").style.display = fsOk ? "block" : "none";
+    document.getElementById("btn-fs-mkdir").disabled = !fsOk;
+    document.getElementById("input-fs-upload").disabled = !fsOk;
+    if (fsOk && !currentFsPath && d.home_dir) {
+      currentFsPath = d.home_dir;
+    }
   }
 
   async function loadHostInfo() {
@@ -1943,116 +2629,144 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
       hostInfo = d;
       document.getElementById("top-hostname").textContent = `${d.hostname} (${d.device_id || "直连"})`;
       document.title = `${d.hostname} · 老乱远程 Web 控制台`;
-      hostCanControl = !!(d.permissions && d.permissions.keyboard);
-      hostCanClipboard = !!(d.permissions && d.permissions.clipboard);
-      updateTopAccessBadge(d.access_mode, hostCanControl);
-      updateVncModeUi();
-
       if (Array.isArray(d.displays) && document.getElementById("vnc-display-select").options.length === 0) {
         populateDisplaySelect(d.displays, d.primary_display || 0);
       }
-
-      const memPct = d.memory_total_bytes > 0 ? Math.round((d.memory_used_bytes / d.memory_total_bytes) * 100) : 0;
-      const cpuPct = Math.round(d.cpu_usage_percent || 0);
-      document.getElementById("host-sys-kv").innerHTML = `
-        <div class="kv-row"><span>主机名称</span><span>${esc(d.hostname)}</span></div>
-        <div class="kv-row"><span>设备 ID</span><span>${esc(d.device_id || "-")}</span></div>
-        <div class="kv-row"><span>操作系统</span><span>${esc(d.os)} (${esc(d.arch)})</span></div>
-        <div class="kv-row"><span>桌面用户 / 版本</span><span>${esc(d.username)} · v${esc(d.version)}</span></div>
-        <div class="kv-row"><span>处理器 (${d.cpu_cores} 核)</span><span>${cpuPct}% · ${esc(d.cpu_brand)}</span></div>
-        <div class="bar-track"><div class="bar-fill" style="width:${cpuPct}%;"></div></div>
-        <div class="kv-row" style="margin-top:4px;"><span>物理内存</span><span>${fmtBytes(d.memory_used_bytes)} / ${fmtBytes(d.memory_total_bytes)} (${memPct}%)</span></div>
-        <div class="bar-track"><div class="bar-fill" style="width:${memPct}%;"></div></div>
-      `;
-
-      const ips = (d.network_addresses || []).join(", ") || "-";
-      document.getElementById("host-net-kv").innerHTML = `
-        <div class="kv-row"><span>本机 / Tailscale IP</span><span>${esc(ips)}</span></div>
-        <div class="kv-row"><span>客户端直连端口 (TCP)</span><span>${d.direct_server_enabled ? d.direct_port : "已关闭"}</span></div>
-        <div class="kv-row"><span>网页管理端口 (TCP)</span><span>${d.web_admin_port}</span></div>
-        <div class="kv-row"><span>局域网发现端口 (UDP)</span><span>28119</span></div>
-      `;
-      document.getElementById("btn-rotate-temp-pw").disabled = !d.temporary_password_enabled || !hostCanControl;
-      document.getElementById("btn-host-lock").disabled = !hostCanControl;
-
-      const p = d.permissions || {};
-      const badge = (ok) => ok ? '<span class="badge ok">允许</span>' : '<span class="badge err">禁止</span>';
-      document.getElementById("host-perm-kv").innerHTML = `
-        <div class="kv-row"><span>访问模式</span><span>${esc(d.access_mode || "custom")}</span></div>
-        <div class="kv-row"><span>密码验证方式</span><span>${esc(d.verification_method)}</span></div>
-        <div class="kv-row"><span>双重验证 (2FA)</span><span>${d.requires_2fa ? '<span class="badge ok">已启用</span>' : '<span class="badge info">未启用</span>'}</span></div>
-        <div class="kv-row"><span>键鼠远程控制</span><span>${badge(p.keyboard)}</span></div>
-        <div class="kv-row"><span>剪贴板同步</span><span>${badge(p.clipboard)}</span></div>
-        <div class="kv-row"><span>网页终端 (PTY)</span><span>${badge(p.terminal)}</span></div>
-        <div class="kv-row"><span>文件浏览与传输</span><span>${badge(p.file_transfer)}</span></div>
-      `;
-
-      // Active sessions table
-      const rows = [];
-      (d.native_sessions || []).forEach((s) => {
-        rows.push(`<tr>
-          <td><span class="badge info">客户端 (${esc(s.conn_type)})</span></td>
-          <td style="font-family:monospace;">${esc(s.peer_id)} (#${s.conn_id})</td>
-          <td>${esc(s.peer_name || "-")}</td>
-          <td><button type="button" class="danger btn-kick-native" data-id="${s.conn_id}">断开</button></td>
-        </tr>`);
-      });
-      (d.web_sessions || []).forEach((s) => {
-        rows.push(`<tr>
-          <td><span class="badge ok">网页控制台</span></td>
-          <td style="font-family:monospace;">${esc(s.ip)}</td>
-          <td>${esc(s.auth_kind)}${s.current ? " (当前会话)" : ""}</td>
-          <td>${s.current ? "-" : `<button type="button" class="danger btn-kick-web" data-sid="${esc(s.id)}">踢出</button>`}</td>
-        </tr>`);
-      });
-      document.getElementById("sessions-tbody").innerHTML = rows.length
-        ? rows.join("")
-        : '<tr><td colspan="4" style="color:var(--text-muted);">暂无其他远程连接</td></tr>';
-
-      document.querySelectorAll(".btn-kick-native").forEach((b) => {
-        b.addEventListener("click", async () => {
-          await apiFetch("/api/host/sessions/disconnect", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kind: "native", conn_id: Number(b.dataset.id) })
-          });
-          showToast("已断开客户端连接");
-          loadHostInfo();
-        });
-      });
-      document.querySelectorAll(".btn-kick-web").forEach((b) => {
-        b.addEventListener("click", async () => {
-          await apiFetch("/api/host/sessions/disconnect", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kind: "web", session_id: b.dataset.sid })
-          });
-          showToast("已移除网页会话");
-          loadHostInfo();
-        });
-      });
-
-      const fsOk = !!p.file_transfer;
-      document.getElementById("fs-disabled-msg").style.display = fsOk ? "none" : "block";
-      document.getElementById("fs-table-wrap").style.display = fsOk ? "block" : "none";
-      document.getElementById("btn-fs-mkdir").disabled = !fsOk;
-      document.getElementById("input-fs-upload").disabled = !fsOk;
-      if (fsOk && !currentFsPath && d.home_dir) {
-        currentFsPath = d.home_dir;
-      }
+      renderHostTelemetry(d);
     } catch (_) {}
   }
 
+  async function pollHostMetrics() {
+    if (activeTab !== "manage" || document.hidden || metricsPollBusy || !csrfToken) return;
+    metricsPollBusy = true;
+    try {
+      const r = await apiFetch("/api/host/metrics");
+      if (!r.ok) return;
+      const m = await r.json();
+      if (!hostInfo) {
+        await loadHostInfo();
+        return;
+      }
+      Object.assign(hostInfo, m);
+      renderHostTelemetry(hostInfo);
+    } catch (_) {
+    } finally {
+      metricsPollBusy = false;
+    }
+  }
+
+  function startMetricsPolling() {
+    if (metricsTimer) return;
+    metricsTimer = setInterval(pollHostMetrics, 2000);
+  }
+
+  function stopMetricsPolling() {
+    if (metricsTimer) {
+      clearInterval(metricsTimer);
+      metricsTimer = null;
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && activeTab === "manage" && csrfToken) {
+      pollHostMetrics();
+    }
+  });
+
   document.getElementById("btn-refresh-host").addEventListener("click", loadHostInfo);
+  document.getElementById("btn-goto-desktop").addEventListener("click", () => switchTab("desktop"));
+  document.getElementById("btn-goto-terminal").addEventListener("click", () => switchTab("terminal"));
   document.getElementById("btn-rotate-temp-pw").addEventListener("click", async () => {
-    if (!confirm("确定要立即刷新被控主机的临时密码吗？刷新后旧临时密码将失效。")) return;
+    if (!confirm(trStr("确定要立即刷新被控主机的临时密码吗？刷新后旧临时密码将失效。"))) return;
     const r = await apiFetch("/api/host/rotate-temp-password", { method: "POST" });
     const d = await r.json();
-    showToast(r.ok ? "主机临时密码已刷新" : (d.error || "操作失败"));
+    showToast(r.ok ? trStr("主机临时密码已刷新") : (d.error || trStr("操作失败")));
   });
   document.getElementById("btn-host-lock").addEventListener("click", async () => {
     const r = await apiFetch("/api/host/lock-screen", { method: "POST" });
-    showToast(r.ok ? "已向被控主机发送锁屏指令" : "锁屏操作被拒绝");
+    showToast(r.ok ? trStr("已向被控主机发送锁屏指令") : trStr("锁屏操作被拒绝"));
+  });
+
+  // --- Strict Two-Step Confirmed Host Reboot Modal ---
+  const rebootModal = document.getElementById("reboot-modal");
+  const rebootStepBadge = document.getElementById("reboot-step-badge");
+  const rebootStep1Panel = document.getElementById("reboot-step1-panel");
+  const rebootStep2Panel = document.getElementById("reboot-step2-panel");
+  const chkRebootConfirm = document.getElementById("chk-reboot-confirm");
+  const btnRebootExec = document.getElementById("btn-reboot-exec");
+
+  function setRebootModalStep(step) {
+    if (step === 2) {
+      rebootStepBadge.textContent = "二次确认 · 第 2 / 2 步";
+      rebootStep1Panel.style.display = "none";
+      rebootStep2Panel.style.display = "block";
+      chkRebootConfirm.checked = false;
+      btnRebootExec.disabled = true;
+    } else {
+      rebootStepBadge.textContent = "二次确认 · 第 1 / 2 步";
+      rebootStep1Panel.style.display = "block";
+      rebootStep2Panel.style.display = "none";
+      chkRebootConfirm.checked = false;
+      btnRebootExec.disabled = true;
+    }
+  }
+
+  function openRebootModal() {
+    if (!hostInfo || !(hostInfo.permissions && hostInfo.permissions.remote_restart)) {
+      showToast(trStr("被控主机当前未开启远程重启权限"));
+      return;
+    }
+    const hostLabel = `${hostInfo.hostname || "-"} (${hostInfo.device_id || "LAN"})`;
+    const activeCount = ((hostInfo.native_sessions || []).length + (hostInfo.web_sessions || []).length);
+    document.getElementById("reboot-target-host").textContent = hostLabel;
+    document.getElementById("reboot-active-conns").textContent = String(activeCount);
+    setRebootModalStep(1);
+    rebootModal.classList.add("open");
+  }
+
+  function closeRebootModal() {
+    rebootModal.classList.remove("open");
+    chkRebootConfirm.checked = false;
+    btnRebootExec.disabled = true;
+  }
+
+  document.getElementById("btn-host-reboot").addEventListener("click", openRebootModal);
+  document.getElementById("btn-reboot-cancel-1").addEventListener("click", closeRebootModal);
+  document.getElementById("btn-reboot-cancel-2").addEventListener("click", closeRebootModal);
+  document.getElementById("btn-reboot-next").addEventListener("click", () => setRebootModalStep(2));
+  document.getElementById("btn-reboot-back").addEventListener("click", () => setRebootModalStep(1));
+  chkRebootConfirm.addEventListener("change", () => {
+    btnRebootExec.disabled = !chkRebootConfirm.checked;
+  });
+  rebootModal.addEventListener("click", (ev) => {
+    if (ev.target === rebootModal) closeRebootModal();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && rebootModal.classList.contains("open")) {
+      closeRebootModal();
+    }
+  });
+
+  btnRebootExec.addEventListener("click", async () => {
+    if (!chkRebootConfirm.checked) return;
+    btnRebootExec.disabled = true;
+    try {
+      const r = await apiFetch("/api/host/reboot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, step: 2 })
+      });
+      const d = await r.json().catch(() => ({}));
+      closeRebootModal();
+      if (r.ok) {
+        showToast(trStr("重启指令已下发，被控主机正在重启..."));
+      } else {
+        showToast(d.error || trStr("重启指令被拒绝"));
+      }
+    } catch (e) {
+      closeRebootModal();
+      showToast(trStr("重启指令已发送，连接即将断开"));
+    }
   });
 
   // File Manager
@@ -2147,6 +2861,302 @@ table.data-table tr:hover td { background: rgba(255,255,255,0.025); }
     showToast("文件上传完成");
     loadFsDir(currentFsPath);
   });
+
+  // =========================================================================
+  // 4. AUTOMATIC MULTILINGUAL RECOGNITION (zh-CN / zh-TW / English)
+  // =========================================================================
+  const WEB_I18N = {
+    "老乱远程 · 网页管理": ["老亂遠端 · 網頁管理", "laoluandesk · Web Admin"],
+    "无中心局域网 / Tailscale 直连控制台": ["無中心區域網路 / Tailscale 直連控制台", "Serverless LAN / Tailscale Direct Console"],
+    "被控主机访问密码（临时密码或固定密码）": ["被控主機存取密碼（臨時密碼或固定密碼）", "Host Access Password (Temporary or Permanent)"],
+    "请输入主机连接密码": ["請輸入主機連線密碼", "Enter host connection password"],
+    "双重验证动态口令 (2FA / TOTP)": ["雙重驗證動態口令 (2FA / TOTP)", "Two-Factor Verification Code (2FA / TOTP)"],
+    "6 位动态验证码": ["6 位動態驗證碼", "6-digit TOTP code"],
+    "安全认证并进入控制台": ["安全認證並進入控制台", "Authenticate & Open Console"],
+    "认证采用 SHA-256 挑战-响应协议，明文密码不会在网络中传输；与客户端共享同一套 IP 白名单/黑名单、2FA 与防暴力猜解锁定策略。": [
+      "認證採用 SHA-256 挑戰-回應協定，明文密碼不會在網路中傳輸；與用戶端共享同一套 IP 白名單/黑名單、2FA 與防暴力猜解鎖定策略。",
+      "Uses SHA-256 challenge-response (plaintext password never leaves your browser) and shares the native client's IP allow/block lists, 2FA, and anti-brute-force protection."
+    ],
+    "远程桌面": ["遠端桌面", "Web Desktop"],
+    "网页终端": ["網頁終端機", "Web Terminal"],
+    "主机管理": ["主機管理", "Host Admin"],
+    "主机管理与文件": ["主機管理與檔案", "Host & Files"],
+    "CPU 实时使用率": ["CPU 即時使用率", "CPU Usage (Live)"],
+    "内存与交换空间": ["記憶體與交換空間", "Memory & Swap"],
+    "内存": ["記憶體", "RAM"],
+    "磁盘读写与占用": ["磁碟讀寫與佔用", "Disk I/O & Usage"],
+    "读取": ["讀取", "Read"],
+    "写入": ["寫入", "Write"],
+    "网络实时吞吐": ["網路即時吞吐", "Network Throughput"],
+    "下行 ↓": ["下行 ↓", "RX ↓"],
+    "上行 ↑": ["上行 ↑", "TX ↑"],
+    "磁盘分区与网络接口": ["磁碟分割區與網路介面", "Disk Partitions & Network"],
+    "访问控制与主机操作": ["存取控制與主機操作", "Access Control & Host Actions"],
+    "内核版本": ["核心版本", "Kernel"],
+    "系统运行时长": ["系統執行時間", "System Uptime"],
+    "在线显示器": ["線上顯示器", "Online Displays"],
+    "交换空间 (Swap)": ["交換空間 (Swap)", "Swap Space"],
+    "磁盘存储": ["磁碟儲存", "Disk Storage"],
+    "远程重启主机": ["遠端重啟主機", "Remote Reboot"],
+    "进入远程桌面": ["進入遠端桌面", "Open Web Desktop"],
+    "打开网页终端": ["開啟網頁終端機", "Open Web Terminal"],
+    "重启主机": ["重啟主機", "Reboot Host"],
+    "重启被控主机（需开启远程重启权限并完成二次确认）": [
+      "重啟被控主機（需開啟遠端重啟權限並完成二次確認）",
+      "Reboot remote host (requires Remote Restart permission & 2-step confirmation)"
+    ],
+    "重启被控主机": ["重啟被控主機", "Reboot Remote Host"],
+    "二次确认 · 第 1 / 2 步": ["二次確認 · 第 1 / 2 步", "2-Step Confirm · Step 1 / 2"],
+    "二次确认 · 第 2 / 2 步": ["二次確認 · 第 2 / 2 步", "2-Step Confirm · Step 2 / 2"],
+    "目标主机": ["目標主機", "Target Host"],
+    "当前活动连接": ["目前活動連線", "Active Connections"],
+    "即将向被控主机发送操作系统级重启指令。重启将立即中断所有正在进行的客户端远程连接、网页终端与文件传输，并关闭主机上未保存的程序。": [
+      "即將向被控主機傳送作業系統級重啟指令。重啟將立即中斷所有正在進行的用戶端遠端連線、網頁終端機與檔案傳輸，並關閉主機上未儲存的程式。",
+      "This will issue an OS-level reboot on the remote host. All active native P2P sessions, Web Terminal, and file transfers will disconnect immediately, and unsaved apps will close."
+    ],
+    "取消": ["取消", "Cancel"],
+    "下一步：继续二次确认": ["下一步：繼續二次確認", "Next: Final Confirmation"],
+    "请完成最终确认：重启过程中主机将暂时离线，待系统重新启动完成后老乱远程服务会自动恢复连接能力。": [
+      "請完成最終確認：重啟過程中主機將暫時離線，待系統重新啟動完成後老亂遠端服務會自動恢復連線能力。",
+      "Final confirmation: the host will go offline temporarily while rebooting and automatically resume laoluandesk service once booted."
+    ],
+    "我已确认被控主机无未保存的重要工作，知晓重启将立即中断所有远程会话": [
+      "我已確認被控主機無未儲存的重要工作，知曉重啟將立即中斷所有遠端工作階段",
+      "I confirm there is no unsaved work on the host and understand all remote sessions will disconnect immediately"
+    ],
+    "返回上一步": ["返回上一步", "Back"],
+    "确认立即重启主机": ["確認立即重啟主機", "Confirm & Reboot Now"],
+    "被控主机当前未开启远程重启权限": ["被控主機目前未開啟遠端重啟權限", "Remote restart permission is disabled on this host"],
+    "重启指令已下发，被控主机正在重启...": ["重啟指令已下發，被控主機正在重啟...", "Reboot command accepted; remote host is rebooting..."],
+    "重启指令被拒绝": ["重啟指令被拒絕", "Reboot request rejected"],
+    "重启指令已发送，连接即将断开": ["重啟指令已傳送，連線即將中斷", "Reboot command sent; connection closing"],
+    "确定要立即刷新被控主机的临时密码吗？刷新后旧临时密码将失效。": [
+      "確定要立即重新產生被控主機的臨時密碼嗎？重新整理後舊臨時密碼將失效。",
+      "Rotate the host temporary password now? The previous temporary password will become invalid."
+    ],
+    "主机临时密码已刷新": ["主機臨時密碼已重新整理", "Temporary password rotated"],
+    "操作失败": ["操作失敗", "Operation failed"],
+    "已向被控主机发送锁屏指令": ["已向被控主機傳送鎖定螢幕指令", "Lock screen command sent"],
+    "锁屏操作被拒绝": ["鎖定螢幕操作被拒絕", "Lock screen denied"],
+    "退出": ["登出", "Logout"],
+    "只读观看": ["唯讀觀看", "View Only"],
+    "交互控制": ["互動控制", "Control"],
+    "主机强制只读": ["主機強制唯讀", "Host View-Only"],
+    "均衡 (15 FPS · 100%)": ["均衡 (15 FPS · 100%)", "Balanced (15 FPS · 100%)"],
+    "高清 (20 FPS · 100%)": ["高畫質 (20 FPS · 100%)", "High (20 FPS · 100%)"],
+    "流畅缩放 (15 FPS · 75%)": ["流暢縮放 (15 FPS · 75%)", "Scaled (15 FPS · 75%)"],
+    "低带宽 (8 FPS · 50%)": ["低頻寬 (8 FPS · 50%)", "Low Bandwidth (8 FPS · 50%)"],
+    "适应窗口": ["適應視窗", "Fit Window"],
+    "1:1 比例": ["1:1 比例", "1:1 Scale"],
+    "快捷键": ["快速鍵", "Shortcuts"],
+    "剪贴板/输入": ["剪貼簿/輸入", "Clipboard/Type"],
+    "截图": ["截圖", "Screenshot"],
+    "全屏": ["全螢幕", "Fullscreen"],
+    "未连接": ["未連線", "Disconnected"],
+    "已断开": ["已中斷", "Disconnected"],
+    "修饰键锁定:": ["修飾鍵鎖定:", "Sticky Modifiers:"],
+    "锁定屏幕": ["鎖定螢幕", "Lock Screen"],
+    "正在连接远程桌面画面...": ["正在連線遠端桌面畫面...", "Connecting to remote desktop..."],
+    "远程剪贴板与文本发送": ["遠端剪貼簿與文字傳送", "Remote Clipboard & Text Input"],
+    "关闭": ["關閉", "Close"],
+    "在此粘贴或输入需要同步到被控主机的文字（支持中文）...": ["在此貼上或輸入需要同步到被控主機的文字...", "Paste or type text to sync or type on the remote host..."],
+    "读取主机剪贴板": ["讀取主機剪貼簿", "Read Host Clipboard"],
+    "写入主机剪贴板": ["寫入主機剪貼簿", "Write Host Clipboard"],
+    "直接键入文本": ["直接鍵入文字", "Type Text Directly"],
+    "粘贴文本": ["貼上文字", "Paste Text"],
+    "清屏": ["清畫面", "Clear"],
+    "重新打开终端": ["重新開啟終端機", "Reconnect Terminal"],
+    "终端权限未开启": ["終端機權限未開啟", "Terminal Disabled"],
+    "正在连接 PTY...": ["正在連線 PTY...", "Connecting PTY..."],
+    "主机状态与硬件资源": ["主機狀態與硬體資源", "Host Status & Resources"],
+    "刷新": ["重新整理", "Refresh"],
+    "网络端点与快捷管理": ["網路端點與快捷管理", "Network Endpoints & Actions"],
+    "刷新临时密码": ["重新整理臨時密碼", "Rotate Temp Password"],
+    "锁定主机屏幕": ["鎖定主機螢幕", "Lock Host Screen"],
+    "访问控制与安全策略": ["存取控制與安全策略", "Access Control & Security"],
+    "当前活动连接（客户端 P2P 与 Web 会话）": ["目前活動連線（用戶端 P2P 與 Web 工作階段）", "Active Sessions (Native P2P & Web)"],
+    "类型": ["類型", "Type"],
+    "标识 / 来源": ["識別 / 來源", "Peer / Source"],
+    "名称 / 认证方式": ["名稱 / 認證方式", "Name / Auth"],
+    "操作": ["操作", "Action"],
+    "主机文件管理": ["主機檔案管理", "Host File Manager"],
+    "主目录": ["主目錄", "Home"],
+    "上级目录": ["上層目錄", "Up"],
+    "新建文件夹": ["新增資料夾", "New Folder"],
+    "上传文件": ["上傳檔案", "Upload"],
+    "输入目录路径": ["輸入目錄路徑", "Enter directory path"],
+    "跳转": ["前往", "Go"],
+    "主机当前权限设置未开启文件传输功能（仅查看模式或安全设置已禁用文件传输）。": [
+      "主機目前權限設定未開啟檔案傳輸功能（僅檢視模式或安全設定已停用檔案傳輸）。",
+      "File transfer is disabled on this host (View-Only mode or disabled in Security settings)."
+    ],
+    "名称": ["名稱", "Name"],
+    "大小": ["大小", "Size"],
+    "修改时间": ["修改時間", "Modified"],
+    "主机名称": ["主機名稱", "Hostname"],
+    "设备 ID": ["裝置 ID", "Device ID"],
+    "操作系统": ["作業系統", "OS"],
+    "桌面用户 / 版本": ["桌面使用者 / 版本", "User / Version"],
+    "物理内存": ["實體記憶體", "Memory"],
+    "本机 / Tailscale IP": ["本機 / Tailscale IP", "LAN / Tailscale IPs"],
+    "客户端直连端口 (TCP)": ["用戶端直連連接埠 (TCP)", "Direct P2P Port (TCP)"],
+    "网页管理端口 (TCP)": ["網頁管理連接埠 (TCP)", "Web Admin Port (TCP)"],
+    "局域网发现端口 (UDP)": ["區域網路探索連接埠 (UDP)", "LAN Discovery Port (UDP)"],
+    "已关闭": ["已關閉", "Disabled"],
+    "访问模式": ["存取模式", "Access Mode"],
+    "密码验证方式": ["密碼驗證方式", "Verification Method"],
+    "双重验证 (2FA)": ["雙重驗證 (2FA)", "Two-Factor Auth (2FA)"],
+    "已启用": ["已啟用", "Enabled"],
+    "未启用": ["未啟用", "Disabled"],
+    "允许": ["允許", "Allowed"],
+    "禁止": ["禁止", "Denied"],
+    "键鼠远程控制": ["鍵鼠遠端控制", "Keyboard & Mouse"],
+    "剪贴板同步": ["剪貼簿同步", "Clipboard Sync"],
+    "网页终端 (PTY)": ["網頁終端機 (PTY)", "Web Terminal (PTY)"],
+    "文件浏览与传输": ["檔案瀏覽與傳輸", "File Transfer"],
+    "网页控制台": ["網頁控制台", "Web Console"],
+    "断开": ["中斷", "Disconnect"],
+    "踢出": ["踢出", "Revoke"],
+    "暂无其他远程连接": ["暫無其他遠端連線", "No active remote connections"],
+    "目录为空": ["目錄為空", "Directory is empty"],
+    "下载": ["下載", "Download"],
+    "删除": ["刪除", "Delete"],
+    "主机模式: 仅查看 (只读)": ["主機模式: 僅檢視 (唯讀)", "Host Mode: View-Only"],
+    "主机模式: 完全访问": ["主機模式: 完全存取", "Host Mode: Full Access"],
+    "主机模式: 自定义权限": ["主機模式: 自訂權限", "Host Mode: Custom"],
+    "加载中": ["載入中", "Loading"]
+  };
+
+  function resolveWebLang(pref) {
+    if (pref && pref !== "auto") return pref;
+    const langs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"]);
+    for (const raw of langs) {
+      const l = String(raw || "").toLowerCase();
+      if (l.startsWith("zh")) {
+        if (!l.includes("hans") && (l.includes("tw") || l.includes("hk") || l.includes("mo") || l.includes("hant"))) {
+          return "zh-tw";
+        }
+        return "zh-cn";
+      }
+      if (l.startsWith("en")) return "en";
+    }
+    return "en";
+  }
+
+  let savedLangPref = "auto";
+  try { savedLangPref = localStorage.getItem("lld_web_lang") || "auto"; } catch (_) {}
+  let currentWebLang = resolveWebLang(savedLangPref);
+  const origTextMap = new WeakMap();
+  const origAttrMap = new WeakMap();
+
+  function trStr(cnStr) {
+    if (!cnStr || currentWebLang === "zh-cn") return cnStr;
+    const trimmed = cnStr.trim();
+    const row = WEB_I18N[trimmed];
+    if (row) {
+      const target = currentWebLang === "zh-tw" ? row[0] : row[1];
+      return cnStr.replace(trimmed, target);
+    }
+    if (trimmed.endsWith(" · 网页管理")) {
+      const host = trimmed.slice(0, -" · 网页管理".length);
+      return currentWebLang === "zh-tw" ? `${host} · 網頁管理` : `${host} · Web Admin`;
+    }
+    if (trimmed.startsWith("显示器 ")) {
+      return currentWebLang === "zh-tw" ? trimmed.replace("显示器 ", "顯示器 ") : trimmed.replace("显示器 ", "Display ");
+    }
+    if (trimmed.startsWith("处理器 (")) {
+      return currentWebLang === "zh-tw"
+        ? trimmed.replace("处理器 (", "處理器 (")
+        : trimmed.replace("处理器 (", "CPU (").replace(" 核)", " cores)");
+    }
+    if (trimmed.startsWith("负载 ")) {
+      return currentWebLang === "zh-tw"
+        ? trimmed.replace("负载 ", "負載 ")
+        : trimmed.replace("负载 ", "Load ");
+    }
+    if (trimmed.startsWith("总收 ")) {
+      return currentWebLang === "zh-tw"
+        ? trimmed.replace("总收 ", "總收 ").replace(" · 总发 ", " · 總發 ")
+        : trimmed.replace("总收 ", "Total RX ").replace(" · 总发 ", " · TX ");
+    }
+    if (trimmed.includes(" · 只读")) {
+      return currentWebLang === "zh-tw" ? trimmed.replace(" · 只读", " · 唯讀") : trimmed.replace(" · 只读", " · View-Only");
+    }
+    if (trimmed.includes(" · 控制")) {
+      return currentWebLang === "zh-tw" ? trimmed : trimmed.replace(" · 控制", " · Control");
+    }
+    return cnStr;
+  }
+
+  function localizeDomTree(root) {
+    if (!root) return;
+    document.documentElement.lang = currentWebLang === "zh-tw" ? "zh-TW" : (currentWebLang === "en" ? "en" : "zh-CN");
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let node = walker.currentNode;
+    while (node) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = node.tagName;
+        if (node.id === "term-screen" || tag === "SCRIPT" || tag === "STYLE" || node.classList.contains("fs-link")) {
+          node = walker.nextSibling() || (function up(n){ while (n && !n.nextSibling) n = n.parentNode; return n ? n.nextSibling : null; })(node);
+          continue;
+        }
+        let attrs = origAttrMap.get(node);
+        for (const attr of ["placeholder", "title"]) {
+          if (node.hasAttribute && node.hasAttribute(attr)) {
+            if (!attrs) { attrs = {}; origAttrMap.set(node, attrs); }
+            if (!(attr in attrs)) attrs[attr] = node.getAttribute(attr);
+            const nextVal = trStr(attrs[attr]);
+            if (node.getAttribute(attr) !== nextVal) node.setAttribute(attr, nextVal);
+          }
+        }
+      } else if (node.nodeType === Node.TEXT_NODE) {
+        const p = node.parentElement;
+        if (p && p.id !== "term-screen" && p.tagName !== "SCRIPT" && p.tagName !== "STYLE" && !p.classList.contains("fs-link")) {
+          const cur = node.nodeValue;
+          if (cur && cur.trim()) {
+            let entry = origTextMap.get(node);
+            if (!entry) {
+              entry = { orig: cur, rendered: cur };
+              origTextMap.set(node, entry);
+            } else if (cur !== entry.rendered) {
+              entry.orig = cur;
+            }
+            const nextTxt = trStr(entry.orig);
+            entry.rendered = nextTxt;
+            if (node.nodeValue !== nextTxt) node.nodeValue = nextTxt;
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+  }
+
+  document.querySelectorAll(".web-lang-select").forEach((sel) => {
+    sel.value = savedLangPref;
+    sel.addEventListener("change", (ev) => {
+      savedLangPref = ev.target.value;
+      try { localStorage.setItem("lld_web_lang", savedLangPref); } catch (_) {}
+      document.querySelectorAll(".web-lang-select").forEach((s) => { s.value = savedLangPref; });
+      currentWebLang = resolveWebLang(savedLangPref);
+      if (hostInfo) renderHostTelemetry(hostInfo);
+      localizeDomTree(document.body);
+    });
+  });
+
+  localizeDomTree(document.body);
+  let i18nMutating = false;
+  new MutationObserver((mutations) => {
+    if (i18nMutating) return;
+    i18nMutating = true;
+    try {
+      for (const m of mutations) {
+        if (m.target && m.target.closest && m.target.closest("#term-screen")) continue;
+        localizeDomTree(m.target.nodeType === Node.ELEMENT_NODE ? m.target : m.target.parentElement);
+      }
+    } finally {
+      i18nMutating = false;
+    }
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
 
   checkExistingSession();
 })();
