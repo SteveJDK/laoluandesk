@@ -1,6 +1,6 @@
 [package]
 name = "laoluandesk"
-version = "1.5.19"
+version = "1.5.20"
 authors = ["laoluandesk"]
 edition = "2021"
 build= "build.rs"
