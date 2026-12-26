@@ -61,3 +61,13 @@
 
 * `template.rs` is the master list of keys; `en.rs` holds entries whose English display differs from the key.
 * `src/lang.rs` automatically substitutes the runtime `APP_NAME` (`laoluandesk`) into translated strings. Preserve existing lookup keys when referencing translations from Flutter/Kotlin so localized tables keep matching.
+
+## Repository Metadata & Release Changelog Rules
+
+* **Language Convention**: Keep the GitHub repository **About** description in **English**, and keep root [`README.md`](README.md) and [`CHANGELOG.md`](CHANGELOG.md) in **Chinese**.
+* **Mandatory Detailed Release Notes + Recent 3 Versions Summary**:
+  1. Never publish perfunctory / boilerplate GitHub Release notes or rely solely on GitHub's `generate_release_notes: true` (which omits direct commits to `main`).
+  2. Whenever bumping the version (`Cargo.toml`, `Cargo.lock`, `libs/portable/Cargo.toml`, `res/PKGBUILD`, `flutter/pubspec.yaml`, `flutter/build_ios.sh`) or preparing a release, **update [`CHANGELOG.md`](CHANGELOG.md) first** with a new `## vX.Y.Z (YYYY-MM-DD)` section containing:
+     - `> **版本摘要**：...` (concise summary of what changed in this version);
+     - Categorized, concrete user-facing items (`### ✨ 新增功能`, `### 🐛 问题修复`, `### 🔧 构建与工程优化`).
+  3. Every GitHub Release page must present **`🚀 本次更新内容`** at the very top, followed immediately by **`📋 最近 3 个版本更新简要`**, and then the multi-platform package guide (including the unsigned iOS `.ipa` self-signing warning). Always generate Release bodies via `python3 scripts/generate-release-notes.py` (already wired into `.github/workflows/build-all.yml`).

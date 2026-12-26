@@ -5,7 +5,8 @@
   <a href="docs/ARCHITECTURE.md">架构文档</a> •
   <a href="#核心特性">核心特性</a> •
   <a href="#网络与连接方式">连接方式</a> •
-  <a href="#构建指南">构建指南</a> •
+  <a href="#构建与安装指南">构建指南</a> •
+  <a href="CHANGELOG.md">更新日志</a> •
   <a href="docs/README-EN.md">English</a> •
   <a href="docs/SECURITY.md">安全说明</a>
 </p>

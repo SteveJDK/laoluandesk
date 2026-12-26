@@ -846,6 +846,10 @@ jobs:
     needs: [check-gate, build-macos-arm64, build-macos-x64, build-windows, build-arch, build-android, build-ios]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v8
         with:
@@ -931,31 +935,27 @@ jobs:
           print("Generated", out_path, "with", len(manifest["artifacts"]), "artifacts")
           PY
 
+      - name: Generate structured release notes (current details + recent 3 versions)
+        env:
+          RELEASE_TAG: ${{ needs.check-gate.outputs.release_tag }}
+          APP_VERSION: ${{ needs.check-gate.outputs.app_version }}
+        run: |
+          python3 scripts/generate-release-notes.py \
+            --version "${APP_VERSION}" \
+            --tag "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --changelog CHANGELOG.md \
+            --recent-count 3 \
+            --target-ref "${GITHUB_SHA}" \
+            --output ./release-notes.md
+          cat ./release-notes.md
+
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.check-gate.outputs.release_tag }}
-          generate_release_notes: true
-          body: |
-            ## 📦 LaoluanDesk ${{ needs.check-gate.outputs.release_tag }} — 五端安装包说明
-
-            纯局域网（LAN）与 Tailscale 点对点（P2P）无中心远程桌面（默认直连端口 **TCP `28118`**，自动发现端口 **UDP `28119`**）。
-
-            | 平台 | 安装包文件 | 说明 |
-            | :--- | :--- | :--- |
-            | **macOS (Apple Silicon)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-aarch64.dmg` | M1/M2/M3/M4 原生包（若遇系统隔离提示，执行 `xattr -cr /Applications/laoluandesk.app`） |
-            | **macOS (Intel)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-macos-x86_64.dmg` | Intel Mac 安装包 |
-            | **Windows (x86_64)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-windows-x86_64.exe` / `*-bundle.zip` | 单文件安装/便携版与免安装压缩包 |
-            | **Arch Linux (x86_64)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-*-x86_64.pkg.tar.zst` | 使用 `sudo pacman -U` 直接安装 |
-            | **Android** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-android-arm64-v8a.apk` / `*-armeabi-v7a.apk` | 已签名 APK，可直接下载安装 |
-            | **iOS / iPadOS (无签名包)** | `laoluandesk-${{ needs.check-gate.outputs.app_version }}-ios-arm64-unsigned.ipa` | **未签名真机包（需自签名/侧载，详见下方说明）** |
-
-            > [!WARNING]
-            > ### ⚠️ iOS 无签名安装包（`*-ios-arm64-unsigned.ipa`）重要提示
-            > 1. **未内置任何开发者签名凭据**：该 `.ipa` 由云端流水线通过 `--no-codesign` 无凭据构建，**无法在普通未越狱 iPhone / iPad 上直接通过 Safari 点击或隔空投送安装，需要使用者具备一定的 iOS 自签名与侧载技术能力**。
-            > 2. **推荐安装方式**（已移除所有付费专属 Entitlements，兼容免费与付费签名方案）：
-            >    - **个人 Apple ID 自签**：使用 **Sideloadly**、**AltStore** 或 **SideStore** 登录个人 Apple ID 自签名后安装（免费 Apple ID 需按工具机制每 7 天续签一次）；
-            >    - **证书重签工具**：使用 **Feather**、**ESign（轻松签）** 等工具导入你自己的个人/开发者证书签名后安装；
-            >    - **TrollStore（巨魔商店）**：在支持巨魔的系统版本上可直接导入免签永久安装。
-            > 3. **功能范围**：受 iOS 系统沙盒限制，iOS / iPadOS 端仅作为**主控端**（完整支持局域网 `28119/udp` 自动发现与局域网 / Tailscale `28118/tcp` 点对点远控桌面及 Android 设备），不支持被远程控制。
+          name: LaoluanDesk ${{ needs.check-gate.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: false
+          body_path: ./release-notes.md
           files: ./release-artifacts/laoluandesk-*
