@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <vector>
 #include <map>
 #include <set>
@@ -913,6 +914,36 @@ static bool CaptureBelowOverlayViaCoreGraphics(
     return true;
 }
 
+#ifdef HAS_SCREENCAPTUREKIT
+struct SckInitBridge {
+    std::mutex mtx;
+    bool abandoned = false;
+    bool started = false;
+    MacPrivacyCapState *state = NULL;
+    uint32_t displayId = 0;
+    uint32_t targetW = 0;
+    uint32_t targetH = 0;
+    void *streamObj = NULL;
+    void *delegateObj = NULL;
+    dispatch_queue_t sampleQueue = NULL;
+    dispatch_semaphore_t sem = NULL;
+
+    SckInitBridge(MacPrivacyCapState *st)
+        : state(st),
+          displayId(st->displayId),
+          targetW(st->targetW),
+          targetH(st->targetH),
+          sem(dispatch_semaphore_create(0)) {}
+
+    ~SckInitBridge() {
+        if (sem != NULL) {
+            dispatch_release(sem);
+            sem = NULL;
+        }
+    }
+};
+#endif
+
 extern "C" void* MacPrivacyCapturerCreate(uint32_t display_id, uint32_t target_w, uint32_t target_h) {
     if (target_w == 0 || target_h == 0) {
         return NULL;
@@ -933,15 +964,14 @@ extern "C" void* MacPrivacyCapturerCreate(uint32_t display_id, uint32_t target_w
             std::lock_guard<std::mutex> wl(g_overlayWindowIdsMutex);
             overlayIds = g_overlayWindowIDs;
         }
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        __block bool started = false;
+        std::shared_ptr<SckInitBridge> bridge = std::make_shared<SckInitBridge>(st);
         [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                    onScreenWindowsOnly:NO
                                                      completionHandler:^(SCShareableContent *content, NSError *error) {
             if (content != nil && error == nil) {
                 SCDisplay *matchedDisplay = nil;
                 for (SCDisplay *d in content.displays) {
-                    if (d.displayID == st->displayId) {
+                    if (d.displayID == bridge->displayId) {
                         matchedDisplay = d;
                         break;
                     }
@@ -959,43 +989,80 @@ extern "C" void* MacPrivacyCapturerCreate(uint32_t display_id, uint32_t target_w
                     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:matchedDisplay
                                                                       excludingWindows:excluded];
                     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-                    cfg.width = st->targetW;
-                    cfg.height = st->targetH;
+                    cfg.width = bridge->targetW;
+                    cfg.height = bridge->targetH;
                     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
                     cfg.showsCursor = YES;
                     cfg.minimumFrameInterval = CMTimeMake(1, 60);
                     cfg.queueDepth = 3;
 
-                    LaoluanPrivacySCDelegate *delegate = [[LaoluanPrivacySCDelegate alloc] initWithState:st];
-                    dispatch_queue_t q = dispatch_queue_create("com.laoluandesk.privacy.sck", DISPATCH_QUEUE_SERIAL);
-                    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:nil];
-                    NSError *outErr = nil;
-                    if ([stream addStreamOutput:delegate type:SCStreamOutputTypeScreen sampleHandlerQueue:q error:&outErr]) {
-                        st->scStreamObj = (void *)stream;     // retained (+1)
-                        st->scDelegateObj = (void *)delegate; // retained (+1)
-                        st->sampleQueue = q;                  // retained (+1)
-                        [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-                            if (startErr == nil) {
-                                started = true;
-                            }
-                            dispatch_semaphore_signal(sem);
-                        }];
-                        [filter release];
-                        [cfg release];
-                        return;
+                    MacPrivacyCapState *liveState = NULL;
+                    {
+                        std::lock_guard<std::mutex> lk(bridge->mtx);
+                        if (!bridge->abandoned) {
+                            liveState = bridge->state;
+                        }
                     }
-                    [stream release];
-                    [delegate release];
-                    dispatch_release(q);
+                    if (liveState != NULL) {
+                        LaoluanPrivacySCDelegate *delegate = [[LaoluanPrivacySCDelegate alloc] initWithState:liveState];
+                        dispatch_queue_t q = dispatch_queue_create("com.laoluandesk.privacy.sck", DISPATCH_QUEUE_SERIAL);
+                        SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:nil];
+                        NSError *outErr = nil;
+                        if ([stream addStreamOutput:delegate type:SCStreamOutputTypeScreen sampleHandlerQueue:q error:&outErr]) {
+                            [filter release];
+                            [cfg release];
+                            [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+                                bool teardownLate = false;
+                                {
+                                    std::lock_guard<std::mutex> lk(bridge->mtx);
+                                    if (!bridge->abandoned && startErr == nil) {
+                                        bridge->streamObj = (void *)stream;
+                                        bridge->delegateObj = (void *)delegate;
+                                        bridge->sampleQueue = q;
+                                        bridge->started = true;
+                                    } else {
+                                        teardownLate = true;
+                                    }
+                                }
+                                if (teardownLate) {
+                                    [delegate detachState];
+                                    if (startErr == nil) {
+                                        [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable stopErr) {
+                                            (void)stopErr;
+                                            [stream release];
+                                        }];
+                                    } else {
+                                        [stream release];
+                                    }
+                                    [delegate release];
+                                    dispatch_release(q);
+                                }
+                                dispatch_semaphore_signal(bridge->sem);
+                            }];
+                            return;
+                        }
+                        [stream release];
+                        [delegate release];
+                        dispatch_release(q);
+                    }
                     [filter release];
                     [cfg release];
                 }
             }
-            dispatch_semaphore_signal(sem);
+            dispatch_semaphore_signal(bridge->sem);
         }];
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)));
-        dispatch_release(sem);
-        st->sckActive = started;
+        dispatch_semaphore_wait(bridge->sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)));
+        {
+            std::lock_guard<std::mutex> lk(bridge->mtx);
+            bridge->abandoned = true;
+            bridge->state = NULL;
+            if (bridge->started) {
+                st->scStreamObj = bridge->streamObj;
+                st->scDelegateObj = bridge->delegateObj;
+                st->sampleQueue = bridge->sampleQueue;
+                st->sckActive = true;
+            }
+        }
     }
 #endif
     return (void *)st;
@@ -1048,9 +1115,11 @@ extern "C" void MacPrivacyCapturerDestroy(void *handle) {
         if (st->scStreamObj != NULL) {
             SCStream *stream = (SCStream *)st->scStreamObj;
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            dispatch_retain(sem);
             [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
                 (void)error;
                 dispatch_semaphore_signal(sem);
+                dispatch_release(sem);
             }];
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)));
             dispatch_release(sem);
