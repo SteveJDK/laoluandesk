@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
@@ -1265,7 +1266,7 @@ List<TToggleMenu> toolbarPrivacyMode(
                 toggleFunc(sessionId, option);
               }
             : null,
-        child: Text(translate('Privacy mode')));
+        child: Text(translate('Privacy wallpaper mode')));
   }
 
   final privacyModeImpls =
@@ -1320,6 +1321,38 @@ List<TToggleMenu> toolbarPrivacyMode(
                 }
               : null);
     }).toList();
+  }
+}
+
+bool canUploadPrivacyWallpaper(FFI ffi) {
+  final ffiModel = ffi.ffiModel;
+  return ffi.connType == ConnType.defaultConn &&
+      ffiModel.pi.features.privacyMode &&
+      ffiModel.keyboard &&
+      !ffiModel.viewOnly &&
+      ffiModel.permissions['privacy_mode'] != false;
+}
+
+Future<void> pickAndUploadPrivacyWallpaper(
+    BuildContext context, FFI ffi) async {
+  try {
+    final res = await FilePicker.platform.pickFiles(
+      dialogTitle: translate('Upload privacy wallpaper'),
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp', 'bmp'],
+    );
+    final path = res?.files.single.path;
+    if (path == null || path.trim().isEmpty) {
+      return;
+    }
+    showToast(translate('Uploading privacy wallpaper...'));
+    await bind.sessionTogglePrivacyMode(
+      sessionId: ffi.sessionId,
+      implKey: '__upload_privacy_wallpaper__:${path.trim()}',
+      on: false,
+    );
+  } catch (e) {
+    showToast('${translate('Failed')}: $e');
   }
 }
 

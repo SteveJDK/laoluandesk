@@ -11,7 +11,10 @@ use hbb_common::{
     ResultType,
 };
 use std::{
-    sync::{mpsc, Once},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Mutex, Once,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -28,12 +31,81 @@ pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_linux";
 const TICK: Duration = Duration::from_millis(500);
 /// Below the 7.5 s that `turn_on_privacy_async` waits.
 const TURN_ON_TIMEOUT: Duration = Duration::from_secs(6);
+/// Extended timeout when first-time Wayland ScreenCast portal authorization is needed
+/// while DRM capture stays live so the remote user can click "Share".
+const FIRST_TIME_PORTAL_TURN_ON_TIMEOUT: Duration = Duration::from_secs(55);
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// For logs a peer can repeat by turning privacy mode on and off.
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A check still running when a blackout starts would take the new blackout for a stale one.
 static REPAIRED: Once = Once::new();
+static SUPPRESS_DRM_FOR_PRIVACY: AtomicBool = AtomicBool::new(false);
+static CAPTURE_SWITCH_GEN: AtomicU64 = AtomicU64::new(0);
+static PASSIVE_WATCH_STOP: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+#[inline]
+pub fn is_drm_suppressed_for_privacy() -> bool {
+    SUPPRESS_DRM_FOR_PRIVACY.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn capture_switch_generation() -> u64 {
+    CAPTURE_SWITCH_GEN.load(Ordering::Acquire)
+}
+
+struct DrmSuppressGuard {
+    active: bool,
+}
+
+impl DrmSuppressGuard {
+    fn enable() -> Self {
+        let prev = SUPPRESS_DRM_FOR_PRIVACY.swap(true, Ordering::AcqRel);
+        if !prev {
+            CAPTURE_SWITCH_GEN.fetch_add(1, Ordering::AcqRel);
+        }
+        Self { active: true }
+    }
+}
+
+impl Drop for DrmSuppressGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let prev = SUPPRESS_DRM_FOR_PRIVACY.swap(false, Ordering::AcqRel);
+            if prev {
+                CAPTURE_SWITCH_GEN.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
+struct HyprlandOverlay {
+    outputs: wayland::Outputs,
+}
+
+impl HyprlandOverlay {
+    fn start() -> ResultType<Self> {
+        // Mark the layer-shell namespace excluded from PipeWire screen sharing in Hyprland.
+        let _ = std::process::Command::new("hyprctl")
+            .args([
+                "keyword",
+                "layerrule",
+                "no_screen_share on, match:namespace rustdesk-privacy",
+            ])
+            .output();
+        let _ = std::process::Command::new("hyprctl")
+            .args(["keyword", "layerrule", "no_screen_share, rustdesk-privacy"])
+            .output();
+        let outputs = wayland::start_overlay()?;
+        Ok(Self { outputs })
+    }
+}
+
+impl Blackout for HyprlandOverlay {
+    fn tick(&mut self) -> ResultType<()> {
+        self.outputs.tick()
+    }
+}
 
 /// Blacks out the local outputs while it lives; dropping it restores them.
 trait Blackout {
@@ -44,6 +116,7 @@ enum Backend {
     X11,
     Mutter,
     KWin,
+    Hyprland,
     Wlroots,
 }
 
@@ -51,6 +124,11 @@ impl Backend {
     fn detect() -> ResultType<Self> {
         if crate::platform::linux::is_x11() {
             return Ok(Self::X11);
+        }
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+            && wayland::is_overlay_supported()
+        {
+            return Ok(Self::Hyprland);
         }
         let bus = dbus::blocking::Connection::new_session()?;
         let has_owner = |name: &str| -> ResultType<bool> {
@@ -77,8 +155,13 @@ impl Backend {
             Self::X11 => x11::is_supported(),
             Self::Mutter => true,
             Self::KWin => kwin::is_supported(),
+            Self::Hyprland => wayland::is_overlay_supported(),
             Self::Wlroots => wayland::is_gamma_supported(),
         }
+    }
+
+    fn uses_wayland_overlay(&self) -> bool {
+        matches!(self, Self::KWin | Self::Hyprland)
     }
 
     fn start(&self) -> ResultType<Box<dyn Blackout>> {
@@ -86,6 +169,7 @@ impl Backend {
             Self::X11 => Box::new(x11::X11::start()?),
             Self::Mutter => mutter::start()?,
             Self::KWin => Box::new(kwin::KWin::start()?),
+            Self::Hyprland => Box::new(HyprlandOverlay::start()?),
             Self::Wlroots => Box::new(wayland::Gamma::start()?),
         })
     }
@@ -144,7 +228,7 @@ fn repair() {
         Ok(Backend::X11) => x11::repair(),
         Ok(Backend::Mutter) => mutter::repair(),
         Ok(Backend::KWin) => kwin::repair(),
-        Ok(Backend::Wlroots) => Ok(()),
+        Ok(Backend::Hyprland) | Ok(Backend::Wlroots) => Ok(()),
         Err(err) => Err(err),
     };
     if let Err(err) = result {
@@ -230,13 +314,18 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
         self.stop_worker();
+        let wait_timeout = if needs_first_time_portal_auth() {
+            FIRST_TIME_PORTAL_TURN_ON_TIMEOUT
+        } else {
+            TURN_ON_TIMEOUT
+        };
         let (started_tx, started_rx) = mpsc::channel();
         let (stop, stop_rx) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("privacy-mode".to_owned())
             .spawn(move || run(conn_id, started_tx, stop_rx))?;
         self.worker = Some(Worker { stop, thread });
-        match started_rx.recv_timeout(TURN_ON_TIMEOUT) {
+        match started_rx.recv_timeout(wait_timeout) {
             Ok(Ok(())) => {
                 self.conn_id = conn_id;
                 Ok(true)
@@ -284,7 +373,7 @@ impl Drop for PrivacyModeImpl {
 
 #[tokio::main(flavor = "current_thread")]
 async fn run(owner: i32, started: mpsc::Sender<ResultType<()>>, mut stop: oneshot::Receiver<()>) {
-    let (mut input, mut blackout) = match start().await {
+    let (mut input, mut blackout, _drm_guard) = match start().await {
         Ok(on) => on,
         Err(err) => {
             started.send(Err(err)).ok();
@@ -295,10 +384,17 @@ async fn run(owner: i32, started: mpsc::Sender<ResultType<()>>, mut stop: onesho
         return;
     }
     let mut tick = tokio::time::interval(TICK);
+    let mut emergency_exit = false;
     let lost = loop {
         tokio::select! {
             _ = &mut stop => break None,
-            res = input.next() => break Some(format!("the service stopped blocking local input ({:?})", res)),
+            res = input.next() => {
+                if matches!(res, Ok(Some(crate::ipc::Data::LocalExitAndLockTriggered))) {
+                    emergency_exit = true;
+                    break None;
+                }
+                break Some(format!("the service stopped blocking local input ({:?})", res));
+            }
             _ = tick.tick() => {
                 if let Err(err) = blackout.tick() {
                     break Some(err.to_string());
@@ -308,21 +404,119 @@ async fn run(owner: i32, started: mpsc::Sender<ResultType<()>>, mut stop: onesho
     };
     drop(blackout);
     drop(input);
+    drop(_drm_guard);
+    if emergency_exit {
+        crate::privacy_wallpaper::trigger_local_emergency_exit_and_lock("linux-evdev-grab");
+        return;
+    }
     if let Some(reason) = lost {
         hbb_common::throttled_log!(LOG_INTERVAL, error, "Privacy mode turned off: {}", reason);
         notify_lost(owner);
     }
 }
 
+pub fn needs_first_time_portal_auth() -> bool {
+    !crate::platform::linux::is_x11()
+        && crate::platform::linux::raw_drm_capture_option_enabled()
+        && !crate::server::wayland::is_pipewire_ready()
+        && !scrap::wayland::pipewire::has_restore_token()
+}
+
+/// Self-test entry point used to verify Wayland stretched wallpaper overlay & KWin
+/// `excludeFromCapture` script directly against the active session compositor.
+#[no_mangle]
+pub extern "C" fn laoluandesk_verify_wayland_overlay_ms(hold_ms: u32) -> i32 {
+    let _guard = DrmSuppressGuard::enable();
+    let backend = match Backend::detect() {
+        Ok(b) => b,
+        Err(e) => {
+            log::error!("verify_wayland_overlay detect failed: {}", e);
+            return -1;
+        }
+    };
+    let mut blackout = match backend.start() {
+        Ok(b) => b,
+        Err(e) => {
+            log::error!("verify_wayland_overlay start failed: {}", e);
+            return -2;
+        }
+    };
+    let steps = (hold_ms / 100).max(1);
+    for _ in 0..steps {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Err(e) = blackout.tick() {
+            log::error!("verify_wayland_overlay tick failed: {}", e);
+            return -3;
+        }
+    }
+    drop(blackout);
+    1
+}
+
 async fn start() -> ResultType<(
     crate::ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
     Box<dyn Blackout>,
+    Option<DrmSuppressGuard>,
 )> {
     REPAIRED.call_once_force(|_| repair());
     let backend = Backend::detect()?;
-    let input = crate::server::uinput::privacy::block_local_input().await?;
+    let mut drm_guard = None;
+    if backend.uses_wayland_overlay() && crate::platform::linux::raw_drm_capture_option_enabled() {
+        // Keep DRM capture live until PipeWire CAP_DISPLAY_INFO is fully initialized,
+        // so any first-time Wayland ScreenCast portal prompt can be seen and clicked
+        // over the active DRM remote desktop session without freezing video.
+        crate::server::wayland::ensure_pipewire_for_privacy().await?;
+        drm_guard = Some(DrmSuppressGuard::enable());
+    }
+    let hotkey = crate::privacy_wallpaper::configured_local_exit_lock_hotkey()
+        .map(|hk| hk.canonical_string());
+    let input = crate::server::uinput::privacy::block_local_input_with_hotkey(hotkey).await?;
     let blackout = backend.start()?;
-    Ok((input, blackout))
+    Ok((input, blackout, drm_guard))
+}
+
+/// Arms or disarms the passive physical-keyboard exit-and-lock shortcut watcher
+/// whenever incoming remote control connections are active on Linux.
+pub fn sync_passive_hotkey_watch(has_active_connections: bool) {
+    if let Ok(mut guard) = PASSIVE_WATCH_STOP.lock() {
+        if let Some(stop_tx) = guard.take() {
+            let _ = stop_tx.send(());
+        }
+        if !has_active_connections {
+            return;
+        }
+        let Some(hk) = crate::privacy_wallpaper::configured_local_exit_lock_hotkey() else {
+            return;
+        };
+        let hotkey_str = hk.canonical_string();
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        *guard = Some(stop_tx);
+        let _ = thread::Builder::new()
+            .name("local-exit-hotkey".to_owned())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                rt.block_on(async move {
+                    let Ok(mut conn) =
+                        crate::server::uinput::privacy::watch_local_exit_hotkey(hotkey_str).await
+                    else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = &mut stop_rx => {}
+                        res = conn.next() => {
+                            if matches!(res, Ok(Some(crate::ipc::Data::LocalExitAndLockTriggered))) {
+                                crate::privacy_wallpaper::trigger_local_emergency_exit_and_lock("linux-evdev-passive");
+                            }
+                        }
+                    }
+                });
+            });
+    }
 }
 
 fn notify_lost(owner: i32) {

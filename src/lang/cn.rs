@@ -864,5 +864,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("direct_desk_tip", "你的桌面可通过下方的直连地址与密码访问。"),
         ("Enter Remote IP or Hostname", "输入远端 IP 或主机名 (:28118)"),
         ("Remote Address", "远端地址"),
+        ("Privacy wallpaper mode", "开启遮挡壁纸（禁本地键鼠）"),
+        ("Upload privacy wallpaper", "上传自定义遮挡壁纸"),
+        ("Upload privacy wallpaper...", "上传自定义遮挡壁纸…"),
+        ("Uploading privacy wallpaper...", "正在上传遮挡壁纸…"),
+        ("Privacy wallpaper uploaded and saved to host", "自定义遮挡壁纸已上传并保存至被控端数据目录"),
+        ("Local exit remote & lock screen shortcut", "实体主机快捷键退出远控并锁屏"),
+        ("local_exit_lock_hotkey_tip", "被控期间在实体主机物理键盘按下此组合键（即使开启了遮挡壁纸禁键鼠也有效），将立即解除遮挡、断开所有远程控制连接并进入系统锁屏界面。"),
+        ("local_exit_lock_hotkey_need_modifier_tip", "快捷键需包含至少一个修饰键（Ctrl / Alt / Shift / Super）与一个主键。"),
+        ("Record shortcut", "录制快捷键"),
+        ("Press shortcut keys now...", "请按下组合键（按 Esc 取消）…"),
+        ("Reset to default", "恢复默认"),
+        ("wayland_drm_privacy_portal_tip", "首次在 Wayland DRM 模式下开启遮挡壁纸：请在被控桌面弹出的屏幕共享窗口点击一次「共享」（保留允许恢复勾选后，后续开启永久免弹窗）。"),
     ].iter().cloned().collect();
 }

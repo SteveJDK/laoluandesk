@@ -516,7 +516,7 @@ pub(crate) const ENV_DRM_CAPTURE: &str = "RUSTDESK_DRM_CAPTURE";
 /// this crate run as a build without it. The Wayland enumeration in `base` and `scrap` does not
 /// read it: with no compositor named in the environment it probes the seat's socket and backs
 /// off after a failure, and it logs an enumeration failure once until the next success.
-pub fn drm_capture_enabled() -> bool {
+pub fn raw_drm_capture_option_enabled() -> bool {
     #[cfg(feature = "drm")]
     {
         use base::config::keys::OPTION_ALLOW_DRM_CAPTURE;
@@ -527,6 +527,13 @@ pub fn drm_capture_enabled() -> bool {
     {
         false
     }
+}
+
+pub fn drm_capture_enabled() -> bool {
+    if crate::privacy_mode::linux::is_drm_suppressed_for_privacy() {
+        return false;
+    }
+    raw_drm_capture_option_enabled()
 }
 
 /// An explicit `RUSTDESK_FORCED_DISPLAY_SERVER` is an operator override, and the root service

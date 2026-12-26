@@ -4,6 +4,21 @@
 
 ---
 
+## v1.5.19 (2026-12-26)
+
+> **版本摘要**：新增远程桌面「自定义遮挡壁纸模式」（被控主机物理显示器全屏拉伸展示自定义壁纸并禁用本地物理键鼠，主控端正常穿透显示与操控真实桌面；支持从主控端上传壁纸并持久化保存至被控端数据目录），同时新增「实体主机快捷键一键退出远控并锁屏」（默认 `Ctrl+Alt+Shift+L`，遮挡禁键鼠期间在实体键盘按下依然即时生效）。
+
+### ✨ 新增功能
+- **自定义遮挡壁纸模式（防路人窥屏 + 禁用本地键鼠，主控端正常穿透操控）**：
+  - 在远程桌面会话顶栏「显示」菜单（桌面端与移动端）新增**「开启遮挡壁纸（禁本地键鼠）」**开关与**「上传自定义遮挡壁纸…」**功能；
+  - 主控端任选本地图片（`PNG / JPG / JPEG / WebP / BMP`）即可复用现有 `28118/tcp` 加密会话通道分片上传（零新增端口），原子持久化保存至被控端程序数据目录 `privacy_wallpaper.png`；所有物理屏幕均采用 **100% 拉伸模式（Stretch）** 覆盖显示，开启遮挡期间上传新图支持即时热更新，首次上传前内置深灰金默认遮挡封面；
+  - 跨三大桌面被控平台实现合成器级防采集穿透与本地物理键鼠阻断：**Windows 10 2004+ / 11**（`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` + `StretchDIBits` 置顶遮罩 + 低级键鼠钩子）、**macOS 12.3+**（`CGShieldingWindowLevel` 全屏无边框 `NSWindow` + `NSImageScaleAxesIndependently` 拉伸 + `ScreenCaptureKit` `excludingWindows` / `BelowWindow` 采集排除 + `CGEventTap` 物理输入拦截）、**Linux Wayland**（`zwlr_layer_shell_v1` `Overlay` 层 + `wp_viewporter` 硬件拉伸 + KDE Plasma KWin 6.6+ `excludeFromCapture` 自动切换 PipeWire 穿透 / Hyprland `no_screen_share`，其余合成器自动回退屏幕置黑 + `/dev/input/event*` `EVIOCGRAB` 物理输入独占）。
+- **实体主机物理快捷键一键退出远控并进入锁屏**：
+  - 在「设置 → 安全」新增**「实体主机快捷键退出远控并锁屏」**配置卡片，支持启用开关（默认开启）、交互式按键录制与一键恢复默认组合键（默认 **`Ctrl+Alt+Shift+L`**，macOS 自动展示为 `Ctrl + Option + Shift + L`）；
+  - 严格识别本地物理硬件按键并忽略远端注入输入（跳过 `uinput` 虚拟设备、`LLKHF_INJECTED` 与非硬件 HID 事件）；**即使正处于遮挡壁纸禁本地键鼠状态**，在被控实体主机键盘按下该快捷键也会立即解除遮挡与输入拦截、强制断开所有活动被控连接并锁定系统屏幕（macOS `SACLockScreenImmediate`、Linux `loginctl lock-session` / D-Bus ScreenSaver、Windows `LockWorkStation`）。
+
+---
+
 ## v1.5.18 (2026-12-25)
 
 > **版本摘要**：修复 macOS 后台服务无窗口唤醒主界面死循环与首页侧栏 Tailscale 直连 IP 截断问题，并为 Android 云端构建注入全局 Gradle Maven Central 镜像与依赖缓存。

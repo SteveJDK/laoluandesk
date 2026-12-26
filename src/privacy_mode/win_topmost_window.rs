@@ -9,19 +9,23 @@ use std::{
 };
 use winapi::{
     shared::{
-        minwindef::{BOOL, FALSE, LPARAM, TRUE},
+        minwindef::{BOOL, DWORD, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
         ntdef::{HANDLE, NULL},
-        windef::{HDC, HMONITOR, HWND, RECT},
+        windef::{HDC, HMONITOR, HWND, POINT, RECT},
     },
     um::{
         handleapi::CloseHandle,
         libloaderapi::{GetModuleHandleA, GetProcAddress},
         memoryapi::{VirtualAllocEx, WriteProcessMemory},
         processthreadsapi::{
-            CreateProcessAsUserW, QueueUserAPC, ResumeThread, TerminateProcess,
+            CreateProcessAsUserW, GetCurrentThreadId, QueueUserAPC, ResumeThread, TerminateProcess,
             PROCESS_INFORMATION, STARTUPINFOW,
         },
         winbase::{WTSGetActiveConsoleSessionId, CREATE_SUSPENDED, DETACHED_PROCESS},
+        wingdi::{
+            CreateSolidBrush, DeleteObject, RGB, SetStretchBltMode, StretchDIBits, BITMAPINFO,
+            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+        },
         winnt::{MEM_COMMIT, PAGE_READWRITE},
         winuser::*,
     },
@@ -39,6 +43,214 @@ const PRIVACY_WINDOW_WAIT_EXTRA_MONITOR_MILLIS: u128 = 500;
 const PRIVACY_WINDOW_POLL_INTERVAL_MILLIS: u64 = 100;
 const WM_RUSTDESK_SHOW_WINDOWS: u32 = WM_APP + 3;
 const WM_RUSTDESK_HIDE_WINDOWS: u32 = WM_APP + 4;
+const WM_RUSTDESK_RELOAD_WALLPAPER: u32 = WM_APP + 5;
+const WM_RUSTDESK_STOP_OVERLAY_THREAD: u32 = WM_APP + 6;
+const WDA_EXCLUDEFROMCAPTURE_VAL: DWORD = 0x0000_0011;
+
+static NATIVE_OVERLAY_THREAD_ID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+pub fn reload_wallpaper() {
+    if let Ok(hwnds) = find_privacy_hwnds() {
+        for hwnd in hwnds {
+            unsafe {
+                let _ = PostMessageA(hwnd, WM_RUSTDESK_RELOAD_WALLPAPER, 0, 0);
+            }
+        }
+    }
+}
+
+fn ensure_native_overlay_windows_started() -> ResultType<()> {
+    use std::sync::atomic::Ordering;
+    if wait_find_privacy_hwnds(100).is_ok() {
+        return Ok(());
+    }
+    if NATIVE_OVERLAY_THREAD_ID.load(Ordering::Acquire) != 0 {
+        if wait_find_privacy_hwnds(PRIVACY_WINDOW_WAIT_MILLIS).is_ok() {
+            return Ok(());
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<ResultType<()>>();
+    std::thread::Builder::new()
+        .name("win-privacy-overlay".to_owned())
+        .spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            NATIVE_OVERLAY_THREAD_ID.store(tid, Ordering::Release);
+            let hinst = GetModuleHandleA(NULL as _);
+            let cls_c = match CString::new(PRIVACY_WINDOW_CLASS) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(Err(e.into()));
+                    NATIVE_OVERLAY_THREAD_ID.store(0, Ordering::Release);
+                    return;
+                }
+            };
+            let brush = CreateSolidBrush(RGB(14, 19, 28));
+            let wc = WNDCLASSEXA {
+                cbSize: size_of::<WNDCLASSEXA>() as UINT,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(native_privacy_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: NULL as _,
+                hCursor: NULL as _,
+                hbrBackground: brush,
+                lpszMenuName: NULL as _,
+                lpszClassName: cls_c.as_ptr(),
+                hIconSm: NULL as _,
+            };
+            let _ = RegisterClassExA(&wc);
+
+            let created = create_native_monitor_windows(hinst, cls_c.as_ptr());
+            match created {
+                Ok(hwnds) if !hwnds.is_empty() => {
+                    let _ = tx.send(Ok(()));
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageA(&mut msg, NULL as _, 0, 0) > 0 {
+                        if msg.message == WM_RUSTDESK_STOP_OVERLAY_THREAD {
+                            break;
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageA(&msg);
+                    }
+                    for h in find_privacy_hwnds().unwrap_or_default() {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+                Ok(_) => {
+                    let _ = tx.send(Err(hbb_common::anyhow::anyhow!(
+                        "No monitors found for Windows privacy overlay"
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                }
+            }
+            if !brush.is_null() {
+                let _ = DeleteObject(brush as _);
+            }
+            NATIVE_OVERLAY_THREAD_ID.store(0, Ordering::Release);
+        })?;
+
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(res) => res,
+        Err(e) => bail!("Timed out starting Windows privacy overlay thread: {}", e),
+    }
+}
+
+unsafe fn create_native_monitor_windows(
+    hinst: winapi::shared::minwindef::HINSTANCE,
+    class_ptr: *const i8,
+) -> ResultType<Vec<HWND>> {
+    let title_c = CString::new(PRIVACY_WINDOW_NAME)?;
+    let rects = get_monitor_rects()?;
+    let mut created = Vec::with_capacity(rects.len());
+    let use_exclude_affinity = super::win_exclude_from_capture::is_supported();
+    for r in rects {
+        let w = (r.right - r.left).max(1);
+        let h = (r.bottom - r.top).max(1);
+        let hwnd = CreateWindowExA(
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_TRANSPARENT
+                | WS_EX_LAYERED,
+            class_ptr,
+            title_c.as_ptr(),
+            WS_POPUP,
+            r.left,
+            r.top,
+            w,
+            h,
+            NULL as _,
+            NULL as _,
+            hinst,
+            NULL as _,
+        );
+        if !hwnd.is_null() {
+            let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            if use_exclude_affinity {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE_VAL);
+            }
+            created.push(hwnd);
+        }
+    }
+    Ok(created)
+}
+
+unsafe extern "system" fn native_privacy_wnd_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_RUSTDESK_SHOW_WINDOWS => {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(hwnd, NULL as _, FALSE);
+            0
+        }
+        WM_RUSTDESK_HIDE_WINDOWS => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            0
+        }
+        WM_RUSTDESK_RELOAD_WALLPAPER => {
+            let _ = InvalidateRect(hwnd, NULL as _, FALSE);
+            let _ = UpdateWindow(hwnd);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_null() {
+                let mut rc: RECT = std::mem::zeroed();
+                if GetClientRect(hwnd, &mut rc) != FALSE {
+                    let dst_w = (rc.right - rc.left).max(1);
+                    let dst_h = (rc.bottom - rc.top).max(1);
+                    let (src_w, src_h, bgra) = crate::privacy_wallpaper::load_wallpaper_bgra8888();
+                    let mut bmi: BITMAPINFO = std::mem::zeroed();
+                    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as DWORD;
+                    bmi.bmiHeader.biWidth = src_w as i32;
+                    // Negative height = top-down DIB matching BGRA row order
+                    bmi.bmiHeader.biHeight = -(src_h as i32);
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    let _ = SetStretchBltMode(hdc, HALFTONE);
+                    let _ = StretchDIBits(
+                        hdc,
+                        0,
+                        0,
+                        dst_w,
+                        dst_h,
+                        0,
+                        0,
+                        src_w as i32,
+                        src_h as i32,
+                        bgra.as_ptr() as *const _,
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                }
+                let _ = EndPaint(hwnd, &ps);
+            }
+            0
+        }
+        _ => DefWindowProcA(hwnd, msg, wparam, lparam),
+    }
+}
 
 struct WindowHandlers {
     hthread: u64,
@@ -97,23 +309,20 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
 
-        let exe_file = std::env::current_exe()?;
-        if let Some(cur_dir) = exe_file.parent() {
-            if !cur_dir.join("WindowInjection.dll").exists() {
-                return Ok(false);
+        let has_external_dll = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("WindowInjection.dll").exists()))
+            .unwrap_or(false);
+
+        if has_external_dll {
+            let should_start_broker = self.handlers.is_default();
+            if should_start_broker {
+                log::info!("turn_on_privacy, broker not running, try start");
+                self.start()?;
+                std::thread::sleep(std::time::Duration::from_millis(1_000));
             }
         } else {
-            bail!(
-                "Invalid exe parent for {}",
-                exe_file.to_string_lossy().as_ref()
-            );
-        }
-
-        let should_start_broker = self.handlers.is_default();
-        if should_start_broker {
-            log::info!("turn_on_privacy, broker not running, try start");
-            self.start()?;
-            std::thread::sleep(std::time::Duration::from_millis(1_000));
+            ensure_native_overlay_windows_started()?;
         }
 
         if let Err(e) = self.show_privacy_windows(conn_id, true) {
@@ -327,6 +536,12 @@ impl PrivacyModeImpl {
     #[inline]
     pub fn stop(&mut self) {
         self.handlers.reset();
+        let tid = NATIVE_OVERLAY_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageA(tid, WM_RUSTDESK_STOP_OVERLAY_THREAD, 0, 0);
+            }
+        }
     }
 
     fn show_privacy_windows(&mut self, conn_id: i32, hook_input: bool) -> ResultType<()> {

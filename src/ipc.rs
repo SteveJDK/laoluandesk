@@ -338,6 +338,8 @@ pub enum DataControl {
         maxy: i32,
     },
     BlockLocalInput,
+    BlockLocalInputWithHotkey(Option<String>),
+    WatchLocalExitHotkey(String),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -402,6 +404,7 @@ pub enum Data {
     MouseMoveTime(i64),
     Authorize,
     Close,
+    LocalExitAndLockTriggered,
     #[cfg(windows)]
     SAS,
     UserSid(Option<u32>),
@@ -1176,6 +1179,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if crate::is_server() {
+                    crate::privacy_wallpaper::refresh_hotkey_watchers_on_option_change();
+                }
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
                 #[cfg(all(target_os = "linux", feature = "drm"))]

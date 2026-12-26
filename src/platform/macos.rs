@@ -977,12 +977,7 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
 }
 
 pub fn lock_screen() {
-    std::process::Command::new(
-        "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession",
-    )
-    .arg("-suspend")
-    .output()
-    .ok();
+    crate::privacy_mode::macos::lock_screen_immediate();
 }
 
 /// Starts the macOS system service IPC listener and the background

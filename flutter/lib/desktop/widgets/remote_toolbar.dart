@@ -1800,15 +1800,31 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             Divider(),
             _SubmenuButton(
                 ffi: widget.ffi,
-                child: Text(translate('Privacy mode')),
-                menuChildren: privacyModeList
-                    .map((e) => CkbMenuButton(
-                        value: e.value,
-                        onChanged: e.onChanged,
-                        child: e.child,
-                        ffi: ffi))
-                    .toList()),
+                child: Text(translate('Privacy wallpaper mode')),
+                menuChildren: [
+                  ...privacyModeList.map((e) => CkbMenuButton(
+                      value: e.value,
+                      onChanged: e.onChanged,
+                      child: e.child,
+                      ffi: ffi)),
+                  if (canUploadPrivacyWallpaper(ffi))
+                    MenuButton(
+                      ffi: ffi,
+                      onPressed: () =>
+                          pickAndUploadPrivacyWallpaper(context, ffi),
+                      child: Text(translate('Upload privacy wallpaper...')),
+                    ),
+                ]),
           ]);
+        }
+        if (privacyModeList.length == 1 && canUploadPrivacyWallpaper(ffi)) {
+          menuChildren.add(
+            MenuButton(
+              ffi: ffi,
+              onPressed: () => pickAndUploadPrivacyWallpaper(context, ffi),
+              child: Text(translate('Upload privacy wallpaper...')),
+            ),
+          );
         }
       }
       return menuChildren;

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
+import 'package:flutter_hbb/common/widgets/local_exit_lock_hotkey_panel.dart';
 import 'package:flutter_hbb/common/widgets/network_access_control.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1454,6 +1455,13 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           right: _kContentHMargin,
           top: 6,
           bottom: 8),
+      LocalExitLockHotkeyPanel(
+        enabled: enabled,
+      ).marginOnly(
+          left: _kCheckBoxLeftMargin + 4,
+          right: _kContentHMargin,
+          top: 4,
+          bottom: 10),
       ipList(kOptionIpBlacklist),
       ipList(kOptionWhitelist),
       ...autoDisconnect(context),

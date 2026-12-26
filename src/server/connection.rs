@@ -5020,6 +5020,47 @@ impl Connection<'_> {
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
+        if crate::privacy_wallpaper::is_wire_upload_message(&t.impl_key) {
+            if !self.is_authed_remote_conn() || !self.privacy_mode {
+                let mut msg_out = Message::new();
+                msg_out.set_message_box(MessageBox {
+                    msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                    title: "Error".to_owned(),
+                    text: "Permission denied for privacy wallpaper upload.".to_owned(),
+                    ..Default::default()
+                });
+                self.send(msg_out).await;
+                return;
+            }
+            match crate::privacy_wallpaper::handle_server_upload_message(
+                self.inner.id,
+                &t.impl_key,
+            ) {
+                Ok(Some(_saved_path)) => {
+                    let mut msg_out = Message::new();
+                    msg_out.set_message_box(MessageBox {
+                        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                        title: "Successful".to_owned(),
+                        text: "Privacy wallpaper uploaded and saved to host".to_owned(),
+                        ..Default::default()
+                    });
+                    self.send(msg_out).await;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!("Privacy wallpaper upload failed: {}", err);
+                    let mut msg_out = Message::new();
+                    msg_out.set_message_box(MessageBox {
+                        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                        title: "Failed".to_owned(),
+                        text: err.to_string(),
+                        ..Default::default()
+                    });
+                    self.send(msg_out).await;
+                }
+            }
+            return;
+        }
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
         } else {
@@ -5450,6 +5491,18 @@ impl Connection<'_> {
                         self.send(off_msg).await;
                     }
                 }
+            }
+
+            #[cfg(target_os = "linux")]
+            if privacy_mode::linux::needs_first_time_portal_auth() {
+                let mut tip_msg = Message::new();
+                tip_msg.set_message_box(MessageBox {
+                    msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+                    title: "Privacy wallpaper mode".to_owned(),
+                    text: "wayland_drm_privacy_portal_tip".to_owned(),
+                    ..Default::default()
+                });
+                self.send(tip_msg).await;
             }
 
             let turn_on_res = privacy_mode::turn_on_privacy(
@@ -7283,6 +7336,8 @@ mod raii {
                 .lock()
                 .unwrap()
                 .send((conn_count, remote_count)));
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::privacy_wallpaper::on_active_connection_count_changed(conn_count, remote_count);
         }
 
         pub fn check_wake_lock_on_setting_changed() {
@@ -7393,6 +7448,7 @@ mod raii {
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
+            crate::privacy_wallpaper::cleanup_conn_upload(self.0);
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
             let remote_count = AUTHED_CONNS
                 .lock()

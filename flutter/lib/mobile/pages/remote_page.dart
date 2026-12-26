@@ -1452,9 +1452,22 @@ void showOptions(
       privacyModeWidget = ListTile(
         contentPadding: EdgeInsets.zero,
         visualDensity: VisualDensity.compact,
-        title: Text(translate('Privacy mode')),
+        title: Text(translate('Privacy wallpaper mode')),
         onTap: () => setPrivacyModeDialog(
             dialogManager, privacyModeList, privacyModeState),
+      );
+    }
+    Widget uploadPrivacyWallpaperWidget = Offstage();
+    if (canUploadPrivacyWallpaper(gFFI)) {
+      uploadPrivacyWallpaperWidget = ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        leading: const Icon(Icons.wallpaper_outlined, size: 20),
+        title: Text(translate('Upload privacy wallpaper...')),
+        onTap: () {
+          close();
+          pickAndUploadPrivacyWallpaper(context, gFFI);
+        },
       );
     }
 
@@ -1494,7 +1507,7 @@ void showOptions(
               radios +
               popupDialogMenus +
               toggles +
-              [privacyModeWidget]),
+              [privacyModeWidget, uploadPrivacyWallpaperWidget]),
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();

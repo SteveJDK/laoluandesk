@@ -32,12 +32,10 @@ const MIN_VERSION: (u32, u32) = (6, 6);
 /// the task switcher's window highlight fades the other windows out.
 const SCENE_EFFECTS: &[&str] = &["overview", "windowview", "tileseditor", "highlightwindow"];
 
-/// DRM capture reads the composed frame, which has the overlay in it.
+/// KWin 6.6+ provides `Window::excludeFromCapture` for PipeWire screencasts.
+/// When DRM capture is enabled in config, `linux.rs` automatically switches capture
+/// to PipeWire for the duration of the privacy overlay.
 pub(super) fn is_supported() -> bool {
-    if crate::platform::linux::drm_capture_enabled() {
-        log::info!("Privacy mode: unavailable on KWin with DRM screen capture");
-        return false;
-    }
     match version() {
         Ok(version) if version >= MIN_VERSION => true,
         Ok(version) => {

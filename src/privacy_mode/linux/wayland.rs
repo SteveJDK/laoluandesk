@@ -6,6 +6,7 @@ use super::Blackout;
 use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
 use std::{
     fs::File,
+    io::Write,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd},
         unix::fs::MetadataExt,
@@ -63,6 +64,7 @@ struct Output {
         layer_surface::ZwlrLayerSurfaceV1,
         wp_viewport::WpViewport,
     )>,
+    configured_size: Option<(u32, u32)>,
     covered: bool,
     failed: Option<Instant>,
 }
@@ -89,7 +91,9 @@ struct State {
     error: Option<String>,
     synced: bool,
     compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
     buffer: Option<wl_buffer::WlBuffer>,
+    wallpaper_gen: u64,
     gamma_manager: Option<gamma_manager::ZwlrGammaControlManagerV1>,
     layer_shell: Option<layer_shell::ZwlrLayerShellV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
@@ -109,6 +113,7 @@ impl State {
             output,
             gamma: None,
             overlay: None,
+            configured_size: None,
             covered: false,
             failed: None,
         };
@@ -174,7 +179,9 @@ impl Outputs {
             error: None,
             synced: false,
             compositor: None,
+            shm: None,
             buffer: None,
+            wallpaper_gen: 0,
             gamma_manager: None,
             layer_shell: None,
             viewporter: None,
@@ -199,12 +206,10 @@ impl Outputs {
                 state.layer_shell = Some(globals.bind(&qh, 1..=4, ())?);
                 state.viewporter = Some(globals.bind(&qh, 1..=1, ())?);
                 let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
-                // One pixel, zero-filled: black. The viewport stretches it over the output.
-                let pixel = memfd(4)?;
-                let pool = shm.create_pool(pixel.as_fd(), 4, &qh, ());
-                state.buffer =
-                    Some(pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, &qh, ()));
-                pool.destroy();
+                let (buf, w_gen) = create_wallpaper_shm_buffer(&shm, &qh)?;
+                state.shm = Some(shm);
+                state.buffer = Some(buf);
+                state.wallpaper_gen = w_gen;
             }
         }
         for global in globals.contents().clone_list() {
@@ -276,6 +281,31 @@ impl Outputs {
     }
 
     pub(super) fn tick(&mut self) -> ResultType<()> {
+        if self.state.cover == Cover::Overlay {
+            let latest_gen = crate::privacy_wallpaper::wallpaper_generation();
+            if latest_gen != self.state.wallpaper_gen {
+                if let Some(shm) = self.state.shm.clone() {
+                    let qh = self.queue.handle();
+                    if let Ok((new_buf, gen_val)) = create_wallpaper_shm_buffer(&shm, &qh) {
+                        let old_buf = self.state.buffer.replace(new_buf.clone());
+                        self.state.wallpaper_gen = gen_val;
+                        for out in &self.state.outputs {
+                            if let (Some((surface, _, viewport)), Some((w, h))) =
+                                (&out.overlay, out.configured_size)
+                            {
+                                viewport.set_destination(w as i32, h as i32);
+                                surface.attach(Some(&new_buf), 0, 0);
+                                surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                                surface.commit();
+                            }
+                        }
+                        if let Some(old) = old_buf {
+                            old.destroy();
+                        }
+                    }
+                }
+            }
+        }
         self.exchange(Duration::ZERO)?;
         if let Some(output) = self
             .state
@@ -334,6 +364,46 @@ impl Blackout for Gamma {
     fn tick(&mut self) -> ResultType<()> {
         self.0.tick()
     }
+}
+
+pub(super) fn is_overlay_supported() -> bool {
+    let supported = || -> ResultType<bool> {
+        let conn = Connection::connect_to_env()?;
+        let (globals, _) = registry_queue_init::<State>(&conn)?;
+        Ok(globals.contents().with_list(|list| {
+            let has_layer = list
+                .iter()
+                .any(|g| g.interface == layer_shell::ZwlrLayerShellV1::interface().name);
+            let has_vp = list
+                .iter()
+                .any(|g| g.interface == wp_viewporter::WpViewporter::interface().name);
+            has_layer && has_vp
+        }))
+    };
+    supported().unwrap_or(false)
+}
+
+fn create_wallpaper_shm_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<State>,
+) -> ResultType<(wl_buffer::WlBuffer, u64)> {
+    let gen_val = crate::privacy_wallpaper::wallpaper_generation();
+    let (w, h, bgra) = crate::privacy_wallpaper::load_wallpaper_bgra8888();
+    let byte_len = bgra.len();
+    let mut file = memfd(byte_len as u64)?;
+    file.write_all(&bgra)?;
+    let pool = shm.create_pool(file.as_fd(), byte_len as i32, qh, ());
+    let buf = pool.create_buffer(
+        0,
+        w as i32,
+        h as i32,
+        (w * 4) as i32,
+        wl_shm::Format::Xrgb8888,
+        qh,
+        (),
+    );
+    pool.destroy();
+    Ok((buf, gen_val))
 }
 
 pub(super) fn start_overlay() -> ResultType<Outputs> {
@@ -452,10 +522,11 @@ impl Dispatch<layer_surface::ZwlrLayerSurfaceV1, u32> for State {
                 height,
             } => {
                 layer.ack_configure(serial);
+                output.configured_size = Some((width.max(1), height.max(1)));
                 if let Some((surface, _, viewport)) = &output.overlay {
-                    viewport.set_destination(width as i32, height as i32);
+                    viewport.set_destination(width.max(1) as i32, height.max(1) as i32);
                     surface.attach(buffer.as_ref(), 0, 0);
-                    surface.damage_buffer(0, 0, 1, 1);
+                    surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
                     surface.commit();
                     output.covered = true;
                 }

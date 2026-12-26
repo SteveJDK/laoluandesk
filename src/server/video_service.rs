@@ -347,10 +347,16 @@ fn create_capturer(
     _portable_service_running: bool,
 ) -> ResultType<Box<dyn TraitCapturer>> {
     #[cfg(not(windows))]
-    let c: Option<Box<dyn TraitCapturer>> = None;
+    let mut c: Option<Box<dyn TraitCapturer>> = None;
     #[cfg(windows)]
     let mut c: Option<Box<dyn TraitCapturer>> = None;
     if privacy_mode_id > 0 {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(c1) = crate::privacy_mode::macos::create_capturer(&display)? {
+                c = Some(c1);
+            }
+        }
         #[cfg(windows)]
         {
             // Windows Mode 1 can cover every local monitor with overlay windows,
@@ -772,9 +778,18 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_width,
         capture_height,
     );
+    #[cfg(target_os = "linux")]
+    let linux_privacy_capture_gen = crate::privacy_mode::linux::capture_switch_generation();
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
     while sp.ok() {
+        #[cfg(target_os = "linux")]
+        if vs.source.is_monitor()
+            && crate::privacy_mode::linux::capture_switch_generation() != linux_privacy_capture_gen
+        {
+            log::info!("switch Linux video capturer for Wayland privacy overlay");
+            bail!("SWITCH");
+        }
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
         check_qos(

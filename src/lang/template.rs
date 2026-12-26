@@ -864,5 +864,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("direct_desk_tip", ""),
         ("Enter Remote IP or Hostname", ""),
         ("Remote Address", ""),
+        ("Privacy wallpaper mode", ""),
+        ("Upload privacy wallpaper", ""),
+        ("Upload privacy wallpaper...", ""),
+        ("Uploading privacy wallpaper...", ""),
+        ("Privacy wallpaper uploaded and saved to host", ""),
+        ("Local exit remote & lock screen shortcut", ""),
+        ("local_exit_lock_hotkey_tip", ""),
+        ("local_exit_lock_hotkey_need_modifier_tip", ""),
+        ("Record shortcut", ""),
+        ("Press shortcut keys now...", ""),
+        ("Reset to default", ""),
+        ("wayland_drm_privacy_portal_tip", ""),
     ].iter().cloned().collect();
 }

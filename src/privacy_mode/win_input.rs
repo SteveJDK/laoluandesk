@@ -1,7 +1,9 @@
+use crate::privacy_wallpaper::{HotkeyKey, ParsedHotkey};
 use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
 use std::{
     io::Error,
     sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{channel, Sender},
         Mutex,
     },
@@ -9,7 +11,7 @@ use std::{
 use winapi::{
     ctypes::c_int,
     shared::{
-        minwindef::{DWORD, FALSE, HMODULE, LOBYTE, LPARAM, LRESULT, UINT, WPARAM},
+        minwindef::{DWORD, FALSE, HMODULE, LPARAM, LRESULT, UINT, WPARAM},
         ntdef::NULL,
         windef::{HHOOK, POINT},
     },
@@ -21,6 +23,11 @@ const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 4;
 
 const WM_USER_EXIT_HOOK: u32 = WM_USER + 1;
 
+static BLOCKING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PASSIVE_HOTKEY_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Bitmask of currently held physical modifiers: bit0=Ctrl, bit1=Alt, bit2=Shift, bit3=Meta(Win)
+static PHYS_MODS_HELD: AtomicU8 = AtomicU8::new(0);
+
 lazy_static::lazy_static! {
     static ref CUR_HOOK_THREAD_ID: Mutex<DWORD> = Mutex::new(0);
 }
@@ -30,8 +37,7 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
 
     let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
     if *cur_hook_thread_id != 0 {
-        // unreachable!
-        tx.send("Already hooked".to_owned())?;
+        tx.send("".to_owned())?;
         return Ok(invalid_ret);
     }
 
@@ -69,7 +75,7 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
         );
         if hook_keyboard.is_null() {
             tx.send(format!(
-                " SetWindowsHookExA keyboard, error {}",
+                "SetWindowsHookExA keyboard, error {}",
                 Error::last_os_error()
             ))?;
             return Ok(invalid_ret);
@@ -78,26 +84,29 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
         let hook_mouse = SetWindowsHookExA(WH_MOUSE_LL, Some(privacy_mode_hook_mouse), hm_mouse, 0);
         if hook_mouse.is_null() {
             if FALSE == UnhookWindowsHookEx(hook_keyboard) {
-                // Fatal error
                 log::error!(
-                    " UnhookWindowsHookEx keyboard, error {}",
+                    "UnhookWindowsHookEx keyboard, error {}",
                     Error::last_os_error()
                 );
             }
             tx.send(format!(
-                " SetWindowsHookExA mouse, error {}",
+                "SetWindowsHookExA mouse, error {}",
                 Error::last_os_error()
             ))?;
             return Ok(invalid_ret);
         }
 
         *cur_hook_thread_id = GetCurrentThreadId();
+        PHYS_MODS_HELD.store(0, Ordering::Release);
         tx.send("".to_owned())?;
-        return Ok((hook_keyboard, hook_mouse));
+        Ok((hook_keyboard, hook_mouse))
     }
 }
 
-pub fn hook() -> ResultType<()> {
+fn ensure_hook_thread_running() -> ResultType<()> {
+    if *CUR_HOOK_THREAD_ID.lock().unwrap() != 0 {
+        return Ok(());
+    }
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let hook_keyboard;
@@ -109,7 +118,6 @@ pub fn hook() -> ResultType<()> {
                     hook_mouse = hooks.1;
                 }
                 Err(e) => {
-                    // Fatal error
                     allow_err!(tx.send(format!("Unexpected err when hook {}", e)));
                     return;
                 }
@@ -124,55 +132,34 @@ pub fn hook() -> ResultType<()> {
                 wParam: 0 as _,
                 lParam: 0 as _,
                 time: 0 as _,
-                pt: POINT {
-                    x: 0 as _,
-                    y: 0 as _,
-                },
+                pt: POINT { x: 0, y: 0 },
             };
             while FALSE != GetMessageA(&mut msg, NULL as _, 0, 0) {
                 if msg.message == WM_USER_EXIT_HOOK {
                     break;
                 }
-
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
 
-            if FALSE == UnhookWindowsHookEx(hook_keyboard as _) {
-                // Fatal error
-                log::error!(
-                    "Failed UnhookWindowsHookEx keyboard, error {}",
-                    Error::last_os_error()
-                );
-            }
-
-            if FALSE == UnhookWindowsHookEx(hook_mouse as _) {
-                // Fatal error
-                log::error!(
-                    "Failed UnhookWindowsHookEx mouse, error {}",
-                    Error::last_os_error()
-                );
-            }
-
+            let _ = UnhookWindowsHookEx(hook_keyboard as _);
+            let _ = UnhookWindowsHookEx(hook_mouse as _);
+            PHYS_MODS_HELD.store(0, Ordering::Release);
             *CUR_HOOK_THREAD_ID.lock().unwrap() = 0;
         }
     });
 
     match rx.recv() {
-        Ok(msg) => {
-            if msg == "" {
-                Ok(())
-            } else {
-                bail!(msg)
-            }
-        }
-        Err(e) => {
-            bail!("Failed to wait hook result {}", e)
-        }
+        Ok(msg) if msg.is_empty() => Ok(()),
+        Ok(msg) => bail!(msg),
+        Err(e) => bail!("Failed to wait hook result {}", e),
     }
 }
 
-pub fn unhook() -> ResultType<()> {
+fn stop_hook_thread_if_idle() -> ResultType<()> {
+    if BLOCKING_ACTIVE.load(Ordering::Acquire) || PASSIVE_HOTKEY_ACTIVE.load(Ordering::Acquire) {
+        return Ok(());
+    }
     unsafe {
         let cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
         if *cur_hook_thread_id != 0 {
@@ -187,6 +174,67 @@ pub fn unhook() -> ResultType<()> {
     Ok(())
 }
 
+pub fn hook() -> ResultType<()> {
+    BLOCKING_ACTIVE.store(true, Ordering::Release);
+    if let Err(e) = ensure_hook_thread_running() {
+        BLOCKING_ACTIVE.store(false, Ordering::Release);
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn unhook() -> ResultType<()> {
+    BLOCKING_ACTIVE.store(false, Ordering::Release);
+    PHYS_MODS_HELD.store(0, Ordering::Release);
+    stop_hook_thread_if_idle()
+}
+
+pub fn sync_passive_hotkey_watch(has_active_connections: bool) {
+    let want_passive = has_active_connections
+        && crate::privacy_wallpaper::configured_local_exit_lock_hotkey().is_some();
+    PASSIVE_HOTKEY_ACTIVE.store(want_passive, Ordering::Release);
+    if want_passive {
+        let _ = ensure_hook_thread_running();
+    } else {
+        let _ = stop_hook_thread_if_idle();
+    }
+}
+
+fn modifier_bit_for_vk(vk: u32) -> u8 {
+    match vk {
+        x if x == VK_CONTROL as u32 || x == VK_LCONTROL as u32 || x == VK_RCONTROL as u32 => 1,
+        x if x == VK_MENU as u32 || x == VK_LMENU as u32 || x == VK_RMENU as u32 => 2,
+        x if x == VK_SHIFT as u32 || x == VK_LSHIFT as u32 || x == VK_RSHIFT as u32 => 4,
+        x if x == VK_LWIN as u32 || x == VK_RWIN as u32 => 8,
+        _ => 0,
+    }
+}
+
+fn vk_matches_hotkey_key(vk: u32, key: HotkeyKey) -> bool {
+    match key {
+        HotkeyKey::Letter(ch) => vk == ch as u32,
+        HotkeyKey::Digit(d) => vk == d as u32,
+        HotkeyKey::F(n) => vk == (VK_F1 as u32 + (n as u32 - 1)),
+        HotkeyKey::Escape => vk == VK_ESCAPE as u32,
+        HotkeyKey::Space => vk == VK_SPACE as u32,
+        HotkeyKey::Enter => vk == VK_RETURN as u32,
+        HotkeyKey::Backspace => vk == VK_BACK as u32,
+        HotkeyKey::Tab => vk == VK_TAB as u32,
+    }
+}
+
+fn check_physical_hotkey(vk: u32, held_mask: u8, hk: &ParsedHotkey) -> bool {
+    let ctrl = (held_mask & 1) != 0;
+    let alt = (held_mask & 2) != 0;
+    let shift = (held_mask & 4) != 0;
+    let meta = (held_mask & 8) != 0;
+    ctrl == hk.ctrl
+        && alt == hk.alt
+        && shift == hk.shift
+        && meta == hk.meta
+        && vk_matches_hotkey_key(vk, hk.key)
+}
+
 #[no_mangle]
 pub extern "system" fn privacy_mode_hook_keyboard(
     code: c_int,
@@ -194,49 +242,43 @@ pub extern "system" fn privacy_mode_hook_keyboard(
     l_param: LPARAM,
 ) -> LRESULT {
     if code < 0 {
-        unsafe {
-            return CallNextHookEx(NULL as _, code, w_param, l_param);
-        }
+        return unsafe { CallNextHookEx(NULL as _, code, w_param, l_param) };
     }
 
     let ks = l_param as PKBDLLHOOKSTRUCT;
-    let w_param2 = w_param as UINT;
+    let msg = w_param as UINT;
 
     unsafe {
-        if (*ks).dwExtraInfo != enigo::ENIGO_INPUT_EXTRA_VALUE {
-            // Disable alt key. Alt + Tab will switch windows.
-            if (*ks).flags & LLKHF_ALTDOWN == LLKHF_ALTDOWN {
-                return 1;
-            }
-
-            match w_param2 {
-                WM_KEYDOWN => {
-                    // Disable all keys other than P and Ctrl.
-                    if ![80, 162, 163].contains(&(*ks).vkCode) {
+        let is_remote_injected = (*ks).dwExtraInfo == enigo::ENIGO_INPUT_EXTRA_VALUE
+            || ((*ks).flags & LLKHF_INJECTED) != 0;
+        if !is_remote_injected {
+            let vk = (*ks).vkCode;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            let mod_bit = modifier_bit_for_vk(vk);
+            if mod_bit != 0 {
+                if is_down {
+                    PHYS_MODS_HELD.fetch_or(mod_bit, Ordering::AcqRel);
+                } else if is_up {
+                    PHYS_MODS_HELD.fetch_and(!mod_bit, Ordering::AcqRel);
+                }
+            } else if is_down {
+                let mut held = PHYS_MODS_HELD.load(Ordering::Acquire);
+                if ((*ks).flags & LLKHF_ALTDOWN) != 0 {
+                    held |= 2;
+                }
+                if let Some(hk) = crate::privacy_wallpaper::configured_local_exit_lock_hotkey() {
+                    if check_physical_hotkey(vk, held, &hk) {
+                        crate::privacy_wallpaper::trigger_local_emergency_exit_and_lock(
+                            "windows-llhook",
+                        );
                         return 1;
                     }
+                }
+            }
 
-                    // NOTE: GetKeyboardState may not work well...
-
-                    // Check if Ctrl + P is pressed
-                    let cltr_down = (GetKeyState(VK_CONTROL) as u16) & (0x8000 as u16) > 0;
-                    let key = LOBYTE((*ks).vkCode as _);
-                    if cltr_down && (key == 'p' as u8 || key == 'P' as u8) {
-                        // Ctrl + P is pressed, turn off privacy mode
-                        if let Some(Err(e)) = super::turn_off_privacy(
-                            super::INVALID_PRIVACY_MODE_CONN_ID,
-                            Some(super::PrivacyModeState::OffByPeer),
-                        ) {
-                            log::error!("Failed to off_privacy {}", e);
-                        }
-                    }
-                }
-                WM_KEYUP => {
-                    log::trace!("WM_KEYUP {}", (*ks).vkCode);
-                }
-                _ => {
-                    log::trace!("KEYBOARD OTHER {} {}", w_param2, (*ks).vkCode);
-                }
+            if BLOCKING_ACTIVE.load(Ordering::Acquire) {
+                return 1;
             }
         }
     }
@@ -250,14 +292,12 @@ pub extern "system" fn privacy_mode_hook_mouse(
     l_param: LPARAM,
 ) -> LRESULT {
     if code < 0 {
-        unsafe {
-            return CallNextHookEx(NULL as _, code, w_param, l_param);
-        }
+        return unsafe { CallNextHookEx(NULL as _, code, w_param, l_param) };
     }
 
     let ms = l_param as PMOUSEHOOKSTRUCT;
     unsafe {
-        if (*ms).dwExtraInfo != enigo::ENIGO_INPUT_EXTRA_VALUE {
+        if BLOCKING_ACTIVE.load(Ordering::Acquire) && (*ms).dwExtraInfo != enigo::ENIGO_INPUT_EXTRA_VALUE {
             return 1;
         }
     }

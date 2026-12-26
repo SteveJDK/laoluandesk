@@ -325,5 +325,17 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("direct_desk_tip", "Your desktop can be accessed via the direct IP address and password below."),
         ("Enter Remote IP or Hostname", "Enter Remote IP or Hostname (:28118)"),
         ("Remote Address", "Remote Address"),
+        ("Privacy wallpaper mode", "Enable privacy wallpaper (block local keyboard/mouse)"),
+        ("Upload privacy wallpaper", "Upload custom privacy wallpaper"),
+        ("Upload privacy wallpaper...", "Upload custom privacy wallpaper..."),
+        ("Uploading privacy wallpaper...", "Uploading privacy wallpaper..."),
+        ("Privacy wallpaper uploaded and saved to host", "Custom privacy wallpaper uploaded and saved to host data directory."),
+        ("Local exit remote & lock screen shortcut", "Physical host shortcut to exit remote control & lock screen"),
+        ("local_exit_lock_hotkey_tip", "Pressing this shortcut on the controlled host's physical keyboard immediately disconnects all active remote sessions, exits privacy wallpaper mode, and locks the screen (works even while local input is blocked)."),
+        ("local_exit_lock_hotkey_need_modifier_tip", "Shortcut must include at least one modifier key (Ctrl / Alt / Shift / Super) plus a main key."),
+        ("Record shortcut", "Record shortcut"),
+        ("Press shortcut keys now...", "Press shortcut keys now (Esc to cancel)..."),
+        ("Reset to default", "Reset to default"),
+        ("wayland_drm_privacy_portal_tip", "First time enabling privacy wallpaper with Wayland DRM capture: please click 'Share' once in the desktop screen-sharing prompt (keep restore checked so future toggles need no prompt)."),
     ].iter().cloned().collect();
 }

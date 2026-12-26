@@ -402,6 +402,43 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_privacy_mode(&self, impl_key: String, on: bool) {
+        if let Some(local_path) =
+            impl_key.strip_prefix(crate::privacy_wallpaper::UPLOAD_LOCAL_FILE_PREFIX)
+        {
+            let local_path = local_path.to_owned();
+            match crate::privacy_wallpaper::encode_image_file_for_upload(&local_path) {
+                Ok(wire_msgs) => {
+                    if let Ok(guard) = self.sender.read() {
+                        if let Some(tx) = guard.clone() {
+                            std::thread::spawn(move || {
+                                for wire_key in wire_msgs {
+                                    let mut misc = Misc::new();
+                                    misc.set_toggle_privacy_mode(TogglePrivacyMode {
+                                        impl_key: wire_key,
+                                        on: false,
+                                        ..Default::default()
+                                    });
+                                    let mut msg_out = Message::new();
+                                    msg_out.set_misc(misc);
+                                    if tx.send(Data::Message(msg_out)).is_err() {
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.msgbox(
+                        "custom-nook-nocancel-hasclose",
+                        "Failed",
+                        &err.to_string(),
+                        "",
+                    );
+                }
+            }
+            return;
+        }
         let mut misc = Misc::new();
         misc.set_toggle_privacy_mode(TogglePrivacyMode {
             impl_key,

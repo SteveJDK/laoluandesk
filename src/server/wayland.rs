@@ -440,6 +440,18 @@ pub(super) fn is_inited_msg_delay_ms() -> u64 {
     }
 }
 
+pub(crate) fn is_pipewire_ready() -> bool {
+    *PIPEWIRE_INITIALIZED.read().unwrap()
+        && CAP_DISPLAY_INFO
+            .try_read()
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+}
+
+pub(crate) async fn ensure_pipewire_for_privacy() -> ResultType<()> {
+    check_init().await
+}
+
 pub(super) async fn check_init() -> ResultType<()> {
     if !is_x11() {
         // try_read for the same reason as is_inited; when busy, the same look waits off the worker.

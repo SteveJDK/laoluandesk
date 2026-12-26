@@ -1145,7 +1145,15 @@ pub mod service {
                                             allow_err!(stream.send(&Data::Empty).await);
                                         }
                                         ipc::DataControl::BlockLocalInput => {
-                                            super::privacy::hold(&mut stream).await;
+                                            super::privacy::hold(&mut stream, None).await;
+                                            break;
+                                        }
+                                        ipc::DataControl::BlockLocalInputWithHotkey(hotkey) => {
+                                            super::privacy::hold(&mut stream, hotkey).await;
+                                            break;
+                                        }
+                                        ipc::DataControl::WatchLocalExitHotkey(hotkey) => {
+                                            super::privacy::watch_only(&mut stream, hotkey).await;
                                             break;
                                         }
                                     }

@@ -327,10 +327,17 @@ async fn turn_on_privacy_async(
         );
         let _ = tx.send(res);
     });
-    // Wait at most 7.5 seconds for the result.
-    // Because it may take a long time to turn on the privacy mode with amyuni idd.
-    // Some laptops may take time to plug in a virtual display.
-    match hbb_common::timeout(7500, rx).await {
+    // Wait at most 7.5 seconds normally, or up to 60 seconds on Linux Wayland+DRM when
+    // first-time ScreenCast portal consent needs to be clicked over the live DRM session.
+    #[cfg(target_os = "linux")]
+    let wait_ms = if linux::needs_first_time_portal_auth() {
+        60_000
+    } else {
+        7_500
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wait_ms = 7_500;
+    match hbb_common::timeout(wait_ms, rx).await {
         Ok(res) => match res {
             Ok(res) => res,
             Err(e) => Some(Err(anyhow!(e.to_string()))),
