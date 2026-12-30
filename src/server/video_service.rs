@@ -627,6 +627,8 @@ fn get_capturer(
 
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
+    #[cfg(target_os = "linux")]
+    let linux_privacy_capture_gen = crate::privacy_mode::linux::capture_switch_generation();
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
     //
     // ensure_inited() is needed because clear() may be called.
@@ -635,16 +637,22 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(target_os = "linux")]
     super::wayland::ensure_inited()?;
     #[cfg(target_os = "linux")]
+    let keep_wayland_on_switch = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(target_os = "linux")]
     let _wayland_call_on_ret = {
         // Increment active display count when starting
         let _display_count = super::wayland::increment_active_display_count();
+        let keep_wayland = keep_wayland_on_switch.clone();
 
         SimpleCallOnReturn {
             b: true,
-            f: Box::new(|| {
+            f: Box::new(move || {
                 // Decrement active display count and only clear if this was the last display
+                // (and not switching into PipeWire for Wayland privacy overlay).
                 let remaining_count = super::wayland::decrement_active_display_count();
-                if remaining_count == 0 {
+                if remaining_count == 0
+                    && !keep_wayland.load(std::sync::atomic::Ordering::Acquire)
+                {
                     super::wayland::clear();
                 }
             }),
@@ -778,8 +786,6 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_width,
         capture_height,
     );
-    #[cfg(target_os = "linux")]
-    let linux_privacy_capture_gen = crate::privacy_mode::linux::capture_switch_generation();
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
     while sp.ok() {
@@ -787,6 +793,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         if vs.source.is_monitor()
             && crate::privacy_mode::linux::capture_switch_generation() != linux_privacy_capture_gen
         {
+            if crate::privacy_mode::linux::is_drm_suppressed_for_privacy() {
+                keep_wayland_on_switch.store(true, std::sync::atomic::Ordering::Release);
+            }
             log::info!("switch Linux video capturer for Wayland privacy overlay");
             bail!("SWITCH");
         }

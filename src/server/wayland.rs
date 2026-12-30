@@ -4,7 +4,7 @@ use base::platform::linux::DISTRO;
 use scrap::{
     is_cursor_embedded, set_map_err,
     wayland::pipewire::{fill_displays, try_fix_logical_size},
-    Capturer, Display, Frame, TraitCapturer,
+    Capturer, Display, Frame, PixelBuffer, Pixfmt, TraitCapturer, TraitPixelBuffer,
 };
 use std::collections::HashMap;
 use std::io;
@@ -18,7 +18,7 @@ use crate::{
 };
 
 lazy_static::lazy_static! {
-    static ref CAP_DISPLAY_INFO: RwLock<HashMap<usize, u64>> = RwLock::new(HashMap::new());
+    static ref CAP_DISPLAY_INFO: RwLock<HashMap<usize, CapDisplayInfo>> = RwLock::new(HashMap::new());
     static ref PIPEWIRE_INITIALIZED: RwLock<bool> = RwLock::new(false);
     static ref LOG_SCRAP_COUNT: Mutex<u32> = Mutex::new(0);
     static ref LAST_STAGE_ERR: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
@@ -233,20 +233,349 @@ mod tests {
             WAYLAND_GST_UNAVAILABLE
         );
     }
-}
 
-struct CapturerPtr(*mut Capturer);
+    #[test]
+    fn compute_composite_slices_splits_kde_full_workspace_preserving_drm_order() {
+        let wl = vec![
+            base::platform::linux::WaylandDisplayInfo {
+                name: "DP-1".into(),
+                x: 2560,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                logical_size: Some((2560, 1440)),
+                refresh_rate: 165,
+                transform: 0,
+            },
+            base::platform::linux::WaylandDisplayInfo {
+                name: "HDMI-A-1".into(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                logical_size: Some((2560, 1440)),
+                refresh_rate: 60,
+                transform: 0,
+            },
+        ];
+        let existing = vec![
+            DisplayInfo {
+                name: "HDMI-A-1".into(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                ..Default::default()
+            },
+            DisplayInfo {
+                name: "DP-1".into(),
+                x: 2560,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                ..Default::default()
+            },
+        ];
+        let (slices, primary) =
+            compute_composite_slices(5120, 1440, &wl, 0, &existing).expect("composite slices");
+        assert_eq!(slices.len(), 2);
+        assert_eq!(primary, 1);
+        assert_eq!(slices[0].name, "HDMI-A-1");
+        assert_eq!((slices[0].crop_x, slices[0].crop_y, slices[0].width, slices[0].height), (0, 0, 2560, 1440));
+        assert_eq!(slices[1].name, "DP-1");
+        assert_eq!((slices[1].crop_x, slices[1].crop_y, slices[1].width, slices[1].height), (2560, 0, 2560, 1440));
 
-impl Clone for CapturerPtr {
-    fn clone(&self) -> Self {
-        Self(self.0)
+        // Single-monitor portal capture must NOT be misclassified as composite.
+        assert!(compute_composite_slices(2560, 1440, &wl, 0, &existing).is_none());
     }
 }
 
-impl TraitCapturer for CapturerPtr {
-    fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> std::io::Result<Frame<'a>> {
-        unsafe { (*self.0).frame(timeout) }
+struct SendCapturer(Capturer);
+
+// SAFETY: `scrap::Capturer` wraps a GStreamer PipeWire pipeline/appsink (`PipeWireRecorder`)
+// which is created on a blocking init thread and polled on video-service threads; all access is
+// strictly serialized behind `Mutex<SharedCapturerInner>`.
+unsafe impl Send for SendCapturer {}
+
+struct SharedCapturerInner {
+    capturer: SendCapturer,
+    last_frame: Vec<u8>,
+    last_width: usize,
+    last_height: usize,
+    last_stride: usize,
+    last_pixfmt: Pixfmt,
+    seq: u64,
+}
+
+impl SharedCapturerInner {
+    fn new(capturer: Capturer) -> Self {
+        Self {
+            capturer: SendCapturer(capturer),
+            last_frame: Vec::new(),
+            last_width: 0,
+            last_height: 0,
+            last_stride: 0,
+            last_pixfmt: Pixfmt::BGRA,
+            seq: 0,
+        }
     }
+
+    fn pull_if_needed(&mut self, seen_seq: u64, timeout: std::time::Duration) -> io::Result<()> {
+        if self.seq > seen_seq {
+            return Ok(());
+        }
+        match self.capturer.0.frame(timeout)? {
+            Frame::PixelBuffer(pb) => {
+                let data = pb.data();
+                let w = pb.width();
+                let h = pb.height();
+                if w == 0 || h == 0 || data.is_empty() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                let stride = pb.stride().first().copied().unwrap_or(data.len() / h);
+                self.last_frame.resize(data.len(), 0);
+                self.last_frame.copy_from_slice(data);
+                self.last_width = w;
+                self.last_height = h;
+                self.last_stride = stride;
+                self.last_pixfmt = pb.pixfmt();
+                self.seq = self.seq.saturating_add(1).max(1);
+                Ok(())
+            }
+            Frame::Texture(_) => Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Unexpected texture frame from Wayland PipeWire capturer",
+            )),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum WaylandCapturerHandle {
+    Direct(Arc<Mutex<SharedCapturerInner>>),
+    CompositeSlice {
+        shared: Arc<Mutex<SharedCapturerInner>>,
+        crop_x: usize,
+        crop_y: usize,
+        width: usize,
+        height: usize,
+    },
+}
+
+impl WaylandCapturerHandle {
+    fn into_capturer(&self) -> Box<dyn TraitCapturer> {
+        match self {
+            Self::Direct(shared) => Box::new(SharedDirectCapturer {
+                shared: shared.clone(),
+                seen_seq: 0,
+                buf: Vec::new(),
+            }),
+            Self::CompositeSlice {
+                shared,
+                crop_x,
+                crop_y,
+                width,
+                height,
+            } => Box::new(CompositeSliceCapturer {
+                shared: shared.clone(),
+                crop_x: *crop_x,
+                crop_y: *crop_y,
+                width: *width,
+                height: *height,
+                seen_seq: 0,
+                buf: Vec::new(),
+            }),
+        }
+    }
+}
+
+struct SharedDirectCapturer {
+    shared: Arc<Mutex<SharedCapturerInner>>,
+    seen_seq: u64,
+    buf: Vec<u8>,
+}
+
+impl TraitCapturer for SharedDirectCapturer {
+    fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> io::Result<Frame<'a>> {
+        let (w, h, pixfmt) = {
+            let mut guard = self.shared.lock().unwrap();
+            guard.pull_if_needed(self.seen_seq, timeout)?;
+            self.seen_seq = guard.seq;
+            self.buf.resize(guard.last_frame.len(), 0);
+            self.buf.copy_from_slice(&guard.last_frame);
+            (guard.last_width, guard.last_height, guard.last_pixfmt)
+        };
+        Ok(Frame::PixelBuffer(PixelBuffer::new(&self.buf, pixfmt, w, h)))
+    }
+}
+
+struct CompositeSliceCapturer {
+    shared: Arc<Mutex<SharedCapturerInner>>,
+    crop_x: usize,
+    crop_y: usize,
+    width: usize,
+    height: usize,
+    seen_seq: u64,
+    buf: Vec<u8>,
+}
+
+impl TraitCapturer for CompositeSliceCapturer {
+    fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> io::Result<Frame<'a>> {
+        let pixfmt = {
+            let mut guard = self.shared.lock().unwrap();
+            guard.pull_if_needed(self.seen_seq, timeout)?;
+            self.seen_seq = guard.seq;
+            let bpp = 4usize;
+            let dst_row_bytes = self.width * bpp;
+            let required = dst_row_bytes * self.height;
+            if self.buf.len() != required {
+                self.buf.resize(required, 0);
+            }
+            let avail_w = guard.last_width.saturating_sub(self.crop_x);
+            let avail_h = guard.last_height.saturating_sub(self.crop_y);
+            let copy_w = self.width.min(avail_w);
+            let copy_h = self.height.min(avail_h);
+            let copy_bytes = copy_w * bpp;
+            if copy_w < self.width || copy_h < self.height {
+                self.buf.fill(0);
+            }
+            for row in 0..copy_h {
+                let src_off = (self.crop_y + row) * guard.last_stride + self.crop_x * bpp;
+                let dst_off = row * dst_row_bytes;
+                if src_off + copy_bytes <= guard.last_frame.len() {
+                    self.buf[dst_off..dst_off + copy_bytes]
+                        .copy_from_slice(&guard.last_frame[src_off..src_off + copy_bytes]);
+                }
+            }
+            guard.last_pixfmt
+        };
+        Ok(Frame::PixelBuffer(PixelBuffer::new(
+            &self.buf,
+            pixfmt,
+            self.width,
+            self.height,
+        )))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CompositeSliceSpec {
+    name: String,
+    origin: (i32, i32),
+    logical_width: usize,
+    logical_height: usize,
+    crop_x: usize,
+    crop_y: usize,
+    width: usize,
+    height: usize,
+    scale: f64,
+}
+
+fn compute_composite_slices(
+    stream_w: usize,
+    stream_h: usize,
+    wl_displays: &[base::platform::linux::WaylandDisplayInfo],
+    wl_primary: usize,
+    existing_sync: &[DisplayInfo],
+) -> Option<(Vec<CompositeSliceSpec>, usize)> {
+    if wl_displays.len() < 2 || stream_w == 0 || stream_h == 0 {
+        return None;
+    }
+    let mut logical_rects: Vec<(i32, i32, usize, usize)> = Vec::with_capacity(wl_displays.len());
+    for wd in wl_displays {
+        let (rot_w, rot_h) = if wd.transform == 90 || wd.transform == 270 {
+            (wd.height, wd.width)
+        } else {
+            (wd.width, wd.height)
+        };
+        let (lw, lh) = match wd.logical_size {
+            Some((w, h)) if w > 0 && h > 0 => (w as usize, h as usize),
+            _ if rot_w > 0 && rot_h > 0 => (rot_w as usize, rot_h as usize),
+            _ => return None,
+        };
+        logical_rects.push((wd.x, wd.y, lw, lh));
+    }
+    let min_x = logical_rects.iter().map(|r| r.0).min()?;
+    let min_y = logical_rects.iter().map(|r| r.1).min()?;
+    let max_x = logical_rects.iter().map(|r| r.0 + r.2 as i32).max()?;
+    let max_y = logical_rects.iter().map(|r| r.1 + r.3 as i32).max()?;
+    if max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+    let span_w = (max_x - min_x) as usize;
+    let span_h = (max_y - min_y) as usize;
+    let max_single_w = logical_rects.iter().map(|r| r.2).max().unwrap_or(0);
+    let max_single_h = logical_rects.iter().map(|r| r.3).max().unwrap_or(0);
+    let sx = stream_w as f64 / span_w as f64;
+    let sy = stream_h as f64 / span_h as f64;
+    let is_composite = (stream_w > max_single_w || stream_h > max_single_h)
+        && ((stream_w == span_w && stream_h == span_h)
+            || ((sx - sy).abs() <= 0.05 && (0.5..=4.0).contains(&sx)));
+    if !is_composite {
+        return None;
+    }
+
+    let mut candidates: Vec<(usize, CompositeSliceSpec)> = Vec::with_capacity(wl_displays.len());
+    for (wl_idx, (wd, &(x, y, lw, lh))) in wl_displays.iter().zip(logical_rects.iter()).enumerate() {
+        let crop_x = (((x - min_x) as f64) * sx).round().max(0.0) as usize;
+        let crop_y = (((y - min_y) as f64) * sy).round().max(0.0) as usize;
+        let width = ((lw as f64) * sx)
+            .round()
+            .max(1.0)
+            .min(stream_w.saturating_sub(crop_x) as f64) as usize;
+        let height = ((lh as f64) * sy)
+            .round()
+            .max(1.0)
+            .min(stream_h.saturating_sub(crop_y) as f64) as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let scale = width as f64 / lw as f64;
+        candidates.push((
+            wl_idx,
+            CompositeSliceSpec {
+                name: wd.name.clone(),
+                origin: (x, y),
+                logical_width: lw,
+                logical_height: lh,
+                crop_x,
+                crop_y,
+                width,
+                height,
+                scale,
+            },
+        ));
+    }
+
+    let mut ordered: Vec<(usize, CompositeSliceSpec)> = Vec::with_capacity(candidates.len());
+    let mut used = vec![false; candidates.len()];
+    if !existing_sync.is_empty() {
+        for ex in existing_sync {
+            let matched = candidates.iter().enumerate().find(|(i, (_, spec))| {
+                !used[*i] && !ex.name.is_empty() && spec.name == ex.name
+            }).or_else(|| {
+                candidates.iter().enumerate().find(|(i, (_, spec))| {
+                    !used[*i] && spec.origin == (ex.x, ex.y)
+                })
+            });
+            if let Some((i, item)) = matched {
+                used[i] = true;
+                ordered.push(item.clone());
+            }
+        }
+    }
+    for (i, item) in candidates.into_iter().enumerate() {
+        if !used[i] {
+            ordered.push(item);
+        }
+    }
+
+    let primary = ordered
+        .iter()
+        .position(|(wl_idx, _)| *wl_idx == wl_primary)
+        .unwrap_or(0);
+    let specs = ordered.into_iter().map(|(_, spec)| spec).collect();
+    Some((specs, primary))
 }
 
 struct CapDisplayInfo {
@@ -255,7 +584,7 @@ struct CapDisplayInfo {
     num: usize,
     primary: usize,
     current: usize,
-    capturer: CapturerPtr,
+    capturer: WaylandCapturerHandle,
 }
 
 /// Uinput desktop rect from the DRM display list, for a login screen where no compositor can be
@@ -604,6 +933,73 @@ fn init_displays() -> ResultType<()> {
         log::debug!("Attempting to fix logical size with try_fix_logical_size()");
         try_fix_logical_size(&mut all);
         *PIPEWIRE_INITIALIZED.write().unwrap() = true;
+
+        if all.len() == 1 {
+            let stream_w = all[0].width();
+            let stream_h = all[0].height();
+            let wl = scrap::wayland::display::get_displays();
+            let existing_sync = super::display_service::get_sync_displays();
+            if let Some((slices, primary)) =
+                compute_composite_slices(stream_w, stream_h, &wl.displays, wl.primary, &existing_sync)
+            {
+                let num = slices.len();
+                let displays: Vec<DisplayInfo> = slices
+                    .iter()
+                    .map(|s| DisplayInfo {
+                        x: s.origin.0,
+                        y: s.origin.1,
+                        width: s.width as i32,
+                        height: s.height as i32,
+                        name: s.name.clone(),
+                        online: true,
+                        cursor_embedded: is_cursor_embedded(),
+                        original_resolution: super::display_service::get_original_resolution(
+                            &s.name,
+                            s.logical_width,
+                            s.logical_height,
+                        ),
+                        scale: s.scale,
+                        ..Default::default()
+                    })
+                    .collect();
+                super::display_service::update_sync_displays_info(&displays);
+                let rects: Vec<((i32, i32), usize, usize)> = slices
+                    .iter()
+                    .map(|s| (s.origin, s.width, s.height))
+                    .collect();
+                log::info!(
+                    "Split composite Wayland PipeWire stream {}x{} into {} displays (primary={}): {:?}",
+                    stream_w,
+                    stream_h,
+                    num,
+                    primary,
+                    rects
+                );
+                let display = all.remove(0);
+                let shared = Arc::new(Mutex::new(SharedCapturerInner::new(Capturer::new(display)?)));
+                for (idx, slice) in slices.into_iter().enumerate() {
+                    lock.insert(
+                        idx,
+                        CapDisplayInfo {
+                            rects: rects.clone(),
+                            displays: displays.clone(),
+                            num,
+                            primary,
+                            current: idx,
+                            capturer: WaylandCapturerHandle::CompositeSlice {
+                                shared: shared.clone(),
+                                crop_x: slice.crop_x,
+                                crop_y: slice.crop_y,
+                                width: slice.width,
+                                height: slice.height,
+                            },
+                        },
+                    );
+                }
+                return Ok(());
+            }
+        }
+
         let num = all.len();
         let primary = super::display_service::get_primary_2(&all);
         let mut displays = super::display_service::update_sync_displays(&all);
@@ -629,19 +1025,19 @@ fn init_displays() -> ResultType<()> {
         for (idx, display) in all.into_iter().enumerate() {
             // No `with_context` here: the peer is shown `format!("{}", err)`, which
             // renders only the outermost layer, and the mapped reason is the inner one.
-            let capturer = Box::into_raw(Box::new(Capturer::new(display)?));
-            let capturer = CapturerPtr(capturer);
+            let shared = Arc::new(Mutex::new(SharedCapturerInner::new(Capturer::new(display)?)));
 
-            let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
-                rects: rects.clone(),
-                displays: displays.clone(),
-                num,
-                primary,
-                current: idx,
-                capturer,
-            }));
-
-            lock.insert(idx, cap_display_info as u64);
+            lock.insert(
+                idx,
+                CapDisplayInfo {
+                    rects: rects.clone(),
+                    displays: displays.clone(),
+                    num,
+                    primary,
+                    current: idx,
+                    capturer: WaylandCapturerHandle::Direct(shared),
+                },
+            );
         }
     }
     Ok(())
@@ -698,12 +1094,8 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
     hbb_common::tokio::task::spawn_blocking(|| -> ResultType<(Vec<DisplayInfo>, usize)> {
         // Keep one read guard so clear/reinitialization cannot split these across cache snapshots.
         let cap_map = CAP_DISPLAY_INFO.read().unwrap();
-        if let Some(addr) = cap_map.values().next() {
-            let cap_display_info: *const CapDisplayInfo = *addr as _;
-            unsafe {
-                let cap_display_info = &*cap_display_info;
-                Ok((cap_display_info.displays.clone(), cap_display_info.primary))
-            }
+        if let Some(cap_display_info) = cap_map.values().next() {
+            Ok((cap_display_info.displays.clone(), cap_display_info.primary))
         } else {
             bail!("Failed to get capturer display info");
         }
@@ -730,13 +1122,6 @@ pub fn clear() {
     // enumeration path blocks the executor long enough to trip "deadline has elapsed" and spiral
     // into a restart loop. DRM availability is fixed at service start, so the cache stays valid.
     let mut write_lock = CAP_DISPLAY_INFO.write().unwrap();
-    for (_, addr) in write_lock.iter() {
-        let cap_display_info: *mut CapDisplayInfo = *addr as _;
-        unsafe {
-            let _box_capturer = Box::from_raw((*cap_display_info).capturer.0);
-            let _box_cap_display_info = Box::from_raw(cap_display_info);
-        }
-    }
     write_lock.clear();
 
     // Reset PipeWire initialization flag to allow recreation on next init
@@ -841,109 +1226,77 @@ pub(super) fn get_capturer_for_display(
         None
     };
     let cap_map = CAP_DISPLAY_INFO.read().unwrap();
-    // Serve ONLY the exact PipeWire entry for this index. Do NOT fall back to another index's
-    // `CapDisplayInfo`: `CapturerPtr` is a bare `*mut Capturer` cloned by raw-pointer copy, so aliasing
-    // one entry to two `display_idx` values would let two video-service threads call `frame()` on the
-    // same `Recorder` with no lock (data race / UB), and it would also mis-map input against the wrong
-    // rect. DRM and PipeWire do not share an index space (the portal often exposes one whole-desktop
-    // stream at index 0), so a demoted non-primary DRM index has no PipeWire entry here; that case is
-    // handled at the source by dropping the demoted display from the advertised list (see
-    // drm_capturer demotion) so the client re-enumerates against a consistent list, rather than being
-    // papered over with a shared/mismatched capturer.
-    if let Some(addr) = cap_map.get(&display_idx) {
-        let cap_display_info: *const CapDisplayInfo = *addr as _;
-        unsafe {
-            let cap_display_info = &*cap_display_info;
-            let rect = cap_display_info.rects[cap_display_info.current];
-            // Reaching here with DRM active means get_capturer_info bailed (a demoted display) and
-            // we fell through to PipeWire. Serve this stream ONLY if its rect matches the
-            // geometry we advertised for this index. The portal typically exposes one whole-desktop
-            // stream, so on a multi-monitor host that rect is the FULL desktop while the advertised DRM
-            // geometry is a single connector -> serving it would stretch the frame and offset all
-            // input. Bail instead; get_display_infos advertised the display offline, so the client
-            // re-enumerates against a consistent list. A single-display host matches (whole-desktop ==
-            // that display) and is served normally. On a pure-PipeWire host is_available() is false and
-            // this guard is skipped, preserving upstream behavior exactly.
-            #[cfg(feature = "drm")]
-            if let Some((advertised, single_display)) = drm_advertised {
-                if let Some(advertised) = advertised {
-                    // BOTH SIDES ARE PHYSICAL, so compare them raw. Traced rather than assumed,
-                    // because it was twice "corrected" to a scale conversion that broke it:
-                    // `rect` is built above from `Display::width()/height()`, and the WAYLAND
-                    // variant of those returns `physical_width()/physical_height()`
-                    // (scrap `common/wayland.rs`), i.e. `PipeWireCapturable.physical_size`.
-                    // `try_fix_logical_size` only repairs the capturable's SEPARATE
-                    // `logical_size` field and never touches `physical_size`, so the rect is not
-                    // logical. The advertised DRM geometry is physical too, in DELIVERED
-                    // orientation: `augment_with_wayland_geometry` transposes width/height for a
-                    // 90/270 output (rustdesk#15886). Whether the portal's caps arrive rotated
-                    // is UNMEASURED on a rotated display (pipewiresrc does not apply
-                    // SPA_META_VideoTransform), so the size half accepts either orientation
-                    // rather than gambling a permanent offline on one of them. Dividing a side
-                    // by the scale would still be wrong: logical against physical.
-                    //
-                    // The size check is what tells one connector apart from the whole-desktop
-                    // rect the portal usually exposes. It is skipped only when BOTH sides say
-                    // there is a single display -- the DRM list has one entry and the PipeWire
-                    // map has one -- because only then is "the whole-desktop stream IS this
-                    // display" true by construction. (The portal can report a different physical
-                    // size for a Full Workspace selection than the connector's mode, which is why
-                    // that case needs the carve-out at all.) The DRM count alone is not enough:
-                    // a monitor on a card the service cannot open is missing from the DRM list
-                    // while the compositor still drives it.
-                    let single_display = single_display && cap_display_info.num == 1;
-                    // Exact orientation only: a transposed stream would be encoded at the
-                    // PipeWire dimensions while the client keeps the advertised (rotated) ones,
-                    // and no wayland path ever reconciles the two, so every frame would be
-                    // rejected client-side. Falling into the bail instead advertises the display
-                    // offline, which the client recovers from by re-enumerating.
-                    let size_matches = advertised.width as usize == rect.1
-                        && advertised.height as usize == rect.2;
-                    let transposed = advertised.width as usize == rect.2
-                        && advertised.height as usize == rect.1;
-                    // The single-display carve-out forgives a size DIFFERENCE (a Full Workspace
-                    // stream may report the workspace, not the mode), but never a transposed
-                    // pair: that is the same served-vs-advertised orientation split as above,
-                    // and it blanks the client the same way.
-                    let consistent = advertised.x == rect.0 .0
-                        && advertised.y == rect.0 .1
-                        && (size_matches || (single_display && !transposed));
-                    if !consistent {
-                        // Recorded so the lone-display carve-out in `mark_demoted_displays` makes
-                        // the "advertised offline" below true for a single display too, instead of
-                        // restart-looping against a stream nothing can serve.
-                        super::drm_capturer::mark_fallback_rejected(display_idx);
-                        bail!(
-                            "drm display {} demoted with no geometry-consistent PipeWire stream{} (advertised {}x{}+{}+{} vs stream {}x{}+{}+{}); advertised offline",
-                            display_idx,
-                            if transposed {
-                                " - stream is transposed vs advertised"
-                            } else {
-                                ""
-                            },
-                            advertised.width,
-                            advertised.height,
-                            advertised.x,
-                            advertised.y,
-                            rect.1,
-                            rect.2,
-                            rect.0 .0,
-                            rect.0 .1
-                        );
-                    }
+    #[cfg(feature = "drm")]
+    let allow_single_stream_fallback = drm_advertised.is_none();
+    #[cfg(not(feature = "drm"))]
+    let allow_single_stream_fallback = true;
+    let cap_display_info = cap_map.get(&display_idx).or_else(|| {
+        if allow_single_stream_fallback {
+            if let Some(fallback) = cap_map.get(&0) {
+                log::warn!(
+                    "PipeWire display {} unavailable ({} shared streams); falling back to stream 0",
+                    display_idx,
+                    cap_map.len()
+                );
+                return Some(fallback);
+            }
+        }
+        None
+    });
+    if let Some(cap_display_info) = cap_display_info {
+        let rect = cap_display_info.rects[cap_display_info.current];
+        // Reaching here with DRM active means get_capturer_info bailed (a demoted display) and
+        // we fell through to PipeWire. Serve this stream ONLY if its rect matches the
+        // geometry we advertised for this index. The portal typically exposes one whole-desktop
+        // stream, so on a multi-monitor host that rect is the FULL desktop while the advertised DRM
+        // geometry is a single connector -> serving it would stretch the frame and offset all
+        // input. Bail instead; get_display_infos advertised the display offline, so the client
+        // re-enumerates against a consistent list. A single-display host matches (whole-desktop ==
+        // that display) and is served normally. On a pure-PipeWire host is_available() is false and
+        // this guard is skipped, preserving upstream behavior exactly.
+        #[cfg(feature = "drm")]
+        if let Some((advertised, single_display)) = drm_advertised {
+            if let Some(advertised) = advertised {
+                let single_display = single_display && cap_display_info.num == 1;
+                let size_matches = advertised.width as usize == rect.1
+                    && advertised.height as usize == rect.2;
+                let transposed = advertised.width as usize == rect.2
+                    && advertised.height as usize == rect.1;
+                let consistent = advertised.x == rect.0 .0
+                    && advertised.y == rect.0 .1
+                    && (size_matches || (single_display && !transposed));
+                if !consistent {
+                    super::drm_capturer::mark_fallback_rejected(display_idx);
+                    bail!(
+                        "drm display {} demoted with no geometry-consistent PipeWire stream{} (advertised {}x{}+{}+{} vs stream {}x{}+{}+{}); advertised offline",
+                        display_idx,
+                        if transposed {
+                            " - stream is transposed vs advertised"
+                        } else {
+                            ""
+                        },
+                        advertised.width,
+                        advertised.height,
+                        advertised.x,
+                        advertised.y,
+                        rect.1,
+                        rect.2,
+                        rect.0 .0,
+                        rect.0 .1
+                    );
                 }
             }
-            Ok(super::video_service::CapturerInfo {
-                origin: rect.0,
-                width: rect.1,
-                height: rect.2,
-                ndisplay: cap_display_info.num,
-                current: cap_display_info.current,
-                privacy_mode_id: 0,
-                _capturer_privacy_mode_id: 0,
-                capturer: Box::new(cap_display_info.capturer.clone()),
-            })
         }
+        Ok(super::video_service::CapturerInfo {
+            origin: rect.0,
+            width: rect.1,
+            height: rect.2,
+            ndisplay: cap_display_info.num,
+            current: cap_display_info.current,
+            privacy_mode_id: 0,
+            _capturer_privacy_mode_id: 0,
+            capturer: cap_display_info.capturer.into_capturer(),
+        })
     } else {
         bail!(
             "Failed to get capturer display info for display {}",

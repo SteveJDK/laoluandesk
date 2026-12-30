@@ -1801,10 +1801,16 @@ impl Drop for UinputRefreshGuard {
 /// Never probes or blocks. Use in hot paths such as `wayland::clear()`, `is_inited()`, and display
 /// enumeration, where seconds of IPC would trip "deadline has elapsed".
 pub(crate) fn is_available_cached() -> bool {
+    if !crate::platform::linux::drm_capture_enabled() {
+        return false;
+    }
     matches!(&*DRM_STATE.lock().unwrap(), ProbeState::Available(..))
 }
 
 pub(super) fn cached_display_count() -> Option<usize> {
+    if !crate::platform::linux::drm_capture_enabled() {
+        return None;
+    }
     match &*DRM_STATE.lock().unwrap() {
         ProbeState::Available(_, displays) => Some(displays.len()),
         _ => None,
@@ -2178,6 +2184,9 @@ pub(super) async fn refresh_displays_for_login() {
 
 /// Mirrors get_display_infos: only a MULTI-display host advertises a demoted display.
 pub(super) fn display_count_and_any_demoted() -> Option<(usize, bool)> {
+    if !crate::platform::linux::drm_capture_enabled() {
+        return Some((0, true));
+    }
     // Snapshot the identity keys under DRM_STATE, then consult health with DRM_STATE RELEASED --
     // same order as get_display_infos: never hold DRM_STATE while taking a per-display map.
     let (len, keys): (usize, Vec<String>) = match &*DRM_STATE.lock().unwrap() {

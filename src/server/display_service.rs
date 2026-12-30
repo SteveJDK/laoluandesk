@@ -887,6 +887,11 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
     displays
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn update_sync_displays_info(displays: &[DisplayInfo]) {
+    SYNC_DISPLAYS.lock().unwrap().check_changed(displays);
+}
+
 pub fn is_inited_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     if !is_x11() {

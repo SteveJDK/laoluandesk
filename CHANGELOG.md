@@ -4,6 +4,20 @@
 
 ---
 
+## v1.5.21 (2026-12-30)
+
+> **版本摘要**：修复 Arch Linux（KDE Plasma Wayland + 多显示器 + 启用 DRM 采集）开启隐私遮挡壁纸模式后，远端画面冻结无法刷新、副屏/主屏索引错位与远程键鼠控制失效的问题。
+
+### 🐛 问题修复
+- **修复 Linux Wayland（DRM → PipeWire 切换）开启隐私屏后画面卡死**：
+  - 修复 `drm_capturer::is_available_cached()` / `cached_display_count()` / `display_count_and_any_demoted()` 在隐私模式临时抑制 DRM 采集期间仍返回旧缓存 `true` 的问题，消除 `wayland::ensure_inited()` 跳过 PipeWire 初始化与 `display_service` 抢占 `SYNC_DISPLAYS` 的冲突；
+  - 修复 `video_service::run()` 响应隐私模式 `SWITCH` 退出 DRM 采集时，`_wayland_call_on_ret` 误触发 `wayland::clear()` 将刚刚初始化好的 PipeWire 采集信息清空导致无限报 `Failed to get capturer display info for display 1` 画面冻结的竞态问题；并将隐私切换代数快照提前至采集器构建前以彻底消除切换竞态窗口。
+- **支持 KDE Plasma Wayland 多显示器合并 PipeWire 流自动按屏切片**：
+  - 将 `src/server/wayland.rs` 中裸指针 `*mut Capturer` 全面重构为线程安全的 `Arc<Mutex<SharedCapturerInner>>` + `WaylandCapturerHandle`，彻底消除跨线程切换与并发销毁隐患；
+  - 当 KDE ScreenCast Portal 返回整桌面合并流（例如双 2K 屏合并为 `5120×1440`）时，自动依据 Wayland 输出拓扑与既有显示器顺序（如 `HDMI-A-1` / `DP-1`）实时切片为各独立物理屏采集器，保持各屏索引、分辨率与绝对鼠标坐标映射完全一致，开启/关闭隐私遮挡壁纸期间远端画面持续流畅刷新且键鼠操作精准生效。
+
+---
+
 ## v1.5.20 (2026-12-26)
 
 > **版本摘要**：优化远程连接输入密码弹窗的提示文案，将原先机械拼接应用名的描述统一精简为更自然清晰的「输入安全密码」（同步覆盖简中 / 繁中 / 英文界面）。
