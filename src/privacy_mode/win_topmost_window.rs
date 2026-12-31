@@ -11,7 +11,7 @@ use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
         ntdef::{HANDLE, NULL},
-        windef::{HDC, HMONITOR, HWND, POINT, RECT},
+        windef::{HDC, HMONITOR, HWND, RECT},
     },
     um::{
         handleapi::CloseHandle,

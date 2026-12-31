@@ -24,7 +24,7 @@ on:
         type: boolean
         default: true
       platform:
-        description: "Target platform filter (all, ios, macos, windows, arch, android)"
+        description: "Target platform filter (all, or comma-separated: ios, macos, windows, arch, android)"
         required: false
         default: "all"
 
@@ -189,7 +189,7 @@ jobs:
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',macos,'))
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -273,7 +273,7 @@ jobs:
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',macos,'))
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
@@ -350,7 +350,7 @@ jobs:
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',windows,'))
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -447,7 +447,7 @@ jobs:
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'arch')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',arch,'))
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/archlinux/archlinux:base-devel
@@ -519,7 +519,7 @@ jobs:
     if: >-
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'android')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',android,'))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -575,26 +575,27 @@ jobs:
         run: |
           mkdir -p ~/.gradle/init.d
           cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
-          initscript {
-              repositories {
-                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
-              }
-          }
-          allprojects {
-              buildscript {
-                  repositories {
-                      maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+          def rewriteMavenCentral = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      def url = repo.url?.toString() ?: ""
+                      if (url.startsWith("https://repo.maven.apache.org/maven2") ||
+                          url.startsWith("http://repo.maven.apache.org/maven2") ||
+                          url.startsWith("https://repo1.maven.org/maven2") ||
+                          url.startsWith("http://repo1.maven.org/maven2")) {
+                          repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
                   }
-              }
-              repositories {
-                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
               }
           }
           settingsEvaluated { settings ->
-              settings.pluginManagement {
-                  repositories {
-                      maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
-                  }
+              rewriteMavenCentral(settings.pluginManagement.repositories)
+              rewriteMavenCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.projectsLoaded {
+              rootProject.allprojects { proj ->
+                  rewriteMavenCentral(proj.buildscript.repositories)
+                  rewriteMavenCentral(proj.repositories)
               }
           }
           EOF
@@ -695,7 +696,7 @@ jobs:
       always() &&
       needs.check-gate.outputs.should_build == 'true' &&
       needs.generate-bridge.result == 'success' &&
-      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'ios')
+      (github.event.inputs.platform == '' || github.event.inputs.platform == 'all' || contains(format(',{0},', github.event.inputs.platform), ',ios,'))
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
